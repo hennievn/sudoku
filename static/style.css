@@ -45,6 +45,18 @@
     --settings-btn-bg: #5a6268;
     --settings-btn-hover-bg: #464d52;
     --slider-off-bg: #737373;
+    --hint-btn-bg: #1e7e5a;
+    --hint-btn-hover-bg: #166044;
+    --hint-pattern-bg: #d7f3ef;
+    --hint-pattern-border: #0e7c7b;
+    --hint-pivot-bg: #fff0c2;
+    --hint-pivot-border: #b76e00;
+    --hint-target-bg: #d3f5dc;
+    --hint-target-border: #197a46;
+    --hint-keep-bg: #0e7c7b;
+    --hint-keep-fg: #ffffff;
+    --hint-elim-bg: #c92a2a;
+    --hint-elim-fg: #ffffff;
 }
 
 .dark-mode {
@@ -94,6 +106,18 @@
     --settings-btn-bg: rgb(38, 92, 106);
     --settings-btn-hover-bg: rgb(50, 110, 126);
     --slider-off-bg: #737373;
+    --hint-btn-bg: rgb(18, 112, 84);
+    --hint-btn-hover-bg: rgb(22, 128, 96);
+    --hint-pattern-bg: rgba(20, 138, 148, 0.34);
+    --hint-pattern-border: rgb(92, 224, 232);
+    --hint-pivot-bg: rgba(180, 114, 14, 0.34);
+    --hint-pivot-border: rgb(255, 206, 92);
+    --hint-target-bg: rgba(26, 138, 82, 0.42);
+    --hint-target-border: rgb(110, 235, 168);
+    --hint-keep-bg: rgb(14, 122, 118);
+    --hint-keep-fg: #ffffff;
+    --hint-elim-bg: rgb(198, 44, 58);
+    --hint-elim-fg: #ffffff;
 }
 
 /* Base styles (Portrait & Narrow Viewports Default) */
@@ -191,12 +215,19 @@ h1 {
     align-items: center;
     justify-content: space-between;
     width: 100%;
-    gap: 12px;
+    gap: 8px;
+}
+
+.game-action-btns {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
 }
 
 #new-game {
-    padding: 10px 22px;
-    font-size: 1.1rem;
+    padding: 9px 16px;
+    font-size: 1rem;
     font-weight: 500;
     cursor: pointer;
     touch-action: manipulation;
@@ -204,28 +235,56 @@ h1 {
     color: #ffffff;
     border: 1px solid var(--cta-btn-border);
     border-radius: 8px;
+    white-space: nowrap;
     box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12);
     transition: background-color 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
 }
 
-#new-game:active:not(:disabled) {
+#new-game:active:not(:disabled),
+#next-hint-btn:active:not(:disabled) {
     transform: translateY(1px);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
-#new-game:disabled {
+#new-game:disabled,
+#next-hint-btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
     transform: none;
     box-shadow: none;
 }
 
+#next-hint-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 12px;
+    font-size: 1rem;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+    background-color: var(--hint-btn-bg);
+    color: #ffffff;
+    border: 1px solid var(--cta-btn-border);
+    border-radius: 8px;
+    white-space: nowrap;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12);
+    transition: background-color 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+#next-hint-btn .material-symbols-outlined {
+    font-size: 1.15rem;
+    line-height: 1;
+}
+
 #timer {
-    font-size: 1.6rem;
+    font-size: 1.45rem;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     color: var(--text-color);
     line-height: 1;
+    white-space: nowrap;
 }
 
 /* Board & Coordinate Labels */
@@ -424,6 +483,25 @@ h1 {
     background-color: var(--highlighted-cell-bg-color);
 }
 
+.cell.hint-secondary {
+    box-shadow: inset 0 0 0 2px var(--pencil-mark-color);
+}
+
+.cell.hint-pattern {
+    background-color: var(--hint-pattern-bg);
+    box-shadow: inset 0 0 0 2.5px var(--hint-pattern-border);
+}
+
+.cell.hint-pivot {
+    background-color: var(--hint-pivot-bg);
+    box-shadow: inset 0 0 0 2.5px var(--hint-pivot-border);
+}
+
+.cell.hint-target {
+    background-color: var(--hint-target-bg);
+    box-shadow: inset 0 0 0 3px var(--hint-target-border);
+}
+
 .cell.conflict {
     background-color: var(--conflict-cell-bg-color);
     box-shadow: inset 0 0 0 2px var(--conflict-cell-border-color);
@@ -437,6 +515,18 @@ h1 {
 .cell.selected {
     background-color: var(--selected-cell-bg-color);
     box-shadow: inset 0 0 0 2px var(--selected-cell-border-color);
+}
+
+.cell.selected.hint-pattern {
+    box-shadow: inset 0 0 0 3px var(--hint-pattern-border);
+}
+
+.cell.selected.hint-pivot {
+    box-shadow: inset 0 0 0 3px var(--hint-pivot-border);
+}
+
+.cell.selected.hint-target {
+    box-shadow: inset 0 0 0 3px var(--hint-target-border);
 }
 
 .cell.selected.user-entered {
@@ -455,8 +545,26 @@ h1 {
     color: var(--selected-pencil-color);
 }
 
+.pencil-mark.hint-keep {
+    background-color: var(--hint-keep-bg);
+    color: var(--hint-keep-fg);
+    font-weight: 700;
+    border-radius: 3px;
+}
+
+.pencil-mark.hint-eliminate {
+    background-color: var(--hint-elim-bg);
+    color: var(--hint-elim-fg);
+    font-weight: 700;
+    text-decoration: line-through;
+    border-radius: 3px;
+}
+
 .dark-mode .cell.error.user-entered,
-.dark-mode .cell.conflict.user-entered {
+.dark-mode .cell.conflict.user-entered,
+.dark-mode .cell.hint-pattern.user-entered,
+.dark-mode .cell.hint-pivot.user-entered,
+.dark-mode .cell.hint-target.user-entered {
     color: #ffffff;
 }
 
@@ -468,6 +576,135 @@ h1 {
 .cell.selected.error {
     background-color: var(--selected-error-bg);
     box-shadow: inset 0 0 0 3px var(--selected-error-border);
+}
+
+/* Hint Coach Card (non-blocking, docked in controls column) */
+.hint-panel {
+    width: 100%;
+    box-sizing: border-box;
+    background-color: var(--palette-btn-bg-color);
+    border: 1.5px solid var(--selected-cell-border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.hint-panel[hidden],
+.hint-wiki-link[hidden],
+.hint-nav-btn[hidden] {
+    display: none;
+}
+
+.hint-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.hint-badge-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+.hint-strategy-name {
+    font-weight: 700;
+    font-size: 0.96rem;
+    color: var(--text-color);
+}
+
+.hint-tier-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: var(--status-info-bg-color);
+    color: var(--status-info-color);
+}
+
+.hint-wiki-link {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--user-num-color);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.hint-wiki-link:hover,
+.hint-wiki-link:focus-visible {
+    text-decoration: underline;
+}
+
+.hint-close-btn {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: none;
+    border-radius: 50%;
+    padding: 0;
+    font-size: 1.35rem;
+    line-height: 1;
+    color: var(--close-button-color);
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.hint-stage-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--user-num-color);
+}
+
+.hint-stage-text {
+    margin: 0;
+    font-size: 0.9rem;
+    line-height: 1.4;
+    color: var(--text-color);
+}
+
+.hint-panel-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+}
+
+.hint-nav-btn {
+    padding: 6px 10px;
+    font-size: 0.84rem;
+    font-weight: 600;
+    font-family: inherit;
+    border-radius: 6px;
+    border: 1px solid var(--palette-btn-border-color);
+    background-color: var(--bg-color);
+    color: var(--text-color);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color 0.2s ease;
+}
+
+.hint-nav-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.hint-nav-primary {
+    background-color: var(--new-game-btn-bg);
+    color: #ffffff;
+    border-color: var(--cta-btn-border);
 }
 
 /* Controls & Palette (Portrait: 6x3 Symmetric Grid) */
@@ -560,6 +797,24 @@ button.palette-icon.active-icon {
         background-color: var(--new-game-btn-hover-bg);
         transform: translateY(-1px);
         box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
+    }
+
+    #next-hint-btn:hover:not(:disabled) {
+        background-color: var(--hint-btn-hover-bg);
+        transform: translateY(-1px);
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
+    }
+
+    .hint-nav-btn:hover:not(:disabled) {
+        background-color: var(--btn-hover-bg-color);
+    }
+
+    .hint-nav-primary:hover:not(:disabled) {
+        background-color: var(--new-game-btn-hover-bg);
+    }
+
+    .hint-close-btn:hover {
+        color: var(--text-color);
     }
 
     .palette-number:hover:not(:disabled),
@@ -661,17 +916,17 @@ button:focus-visible {
 /* Tall Landscape (>= 600px height): 3x6 Sidebar Palette */
 @media (orientation: landscape) and (min-width: 640px) and (min-height: 600px) {
     #main-content {
-        grid-template-columns: auto clamp(230px, 26vw, 290px);
+        grid-template-columns: auto clamp(250px, 27vw, 305px);
         column-gap: 24px;
         row-gap: 10px;
     }
 
     body.left-handed #main-content {
-        grid-template-columns: clamp(230px, 26vw, 290px) auto;
+        grid-template-columns: clamp(250px, 27vw, 305px) auto;
     }
 
     #board-wrapper {
-        width: min(84dvh, calc(100vw - clamp(230px, 26vw, 290px) - 44px), 560px);
+        width: min(84dvh, calc(100vw - clamp(250px, 27vw, 305px) - 44px), 560px);
         max-width: none;
     }
 
@@ -743,12 +998,17 @@ button:focus-visible {
     }
 
     #new-game {
-        padding: 7px 14px;
-        font-size: 1rem;
+        padding: 6px 11px;
+        font-size: 0.92rem;
+    }
+
+    #next-hint-btn {
+        padding: 6px 9px;
+        font-size: 0.92rem;
     }
 
     #timer {
-        font-size: 1.25rem;
+        font-size: 1.2rem;
     }
 
     #number-palette {
@@ -1039,8 +1299,19 @@ input:checked + .slider:before {
 
 .sudoku-strategy {
     text-align: left;
-    margin-top: 20px;
+    margin-top: 12px;
     line-height: 1.5;
+}
+
+.sudoku-strategy a {
+    color: var(--user-num-color);
+    font-weight: 600;
+}
+
+.sudoku-strategy code {
+    font-family: inherit;
+    font-weight: 700;
+    color: var(--user-num-color);
 }
 
 .sudoku-strategy h4 {

@@ -2,6 +2,8 @@ import logging
 import random
 from typing import List, Optional, Set, Tuple
 
+from hint_engine import is_human_solvable
+
 try:
     from sudokutools import generate
     from sudokutools.solve import bruteforce
@@ -101,13 +103,21 @@ class SudokuGame:
 
                 if self.difficulty == "hard":
                     if not is_basic:
+                        if is_human_solvable(py_puzzle):
+                            logger.info(
+                                "Generated puzzle passed 'hard' human-solvable check (Attempt %d/%d).",
+                                attempt + 1,
+                                max_retries,
+                            )
+                            solution = self._convert_sudoku_to_grid(next(bruteforce(puzzle)))
+                            return py_puzzle, solution
                         logger.info(
-                            "Generated puzzle passed 'hard' difficulty check (Attempt %d/%d).",
+                            "Generated 'hard' puzzle required Extreme chains (Attempt %d/%d). Retrying...",
                             attempt + 1,
                             max_retries,
                         )
-                        solution = self._convert_sudoku_to_grid(next(bruteforce(puzzle)))
-                        return py_puzzle, solution
+                        best_candidate = (py_puzzle, None, puzzle)
+                        continue
                     logger.info(
                         "Generated puzzle was too easy for 'hard' (Attempt %d/%d). Retrying...",
                         attempt + 1,

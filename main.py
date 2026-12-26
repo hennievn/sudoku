@@ -5,7 +5,7 @@ import logging
 import os
 from pathlib import Path
 import time
-from typing import Deque, Dict, List
+from typing import Any, Deque, Dict, List
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -16,6 +16,7 @@ from sudokutools.solve import init_candidates
 from sudokutools.sudoku import Sudoku
 
 from game import SudokuGame
+from hint_engine import get_next_hint
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,19 @@ def _validate_board_grid(board: List[List[int]]) -> List[List[int]]:
     return board
 
 
+def _validate_candidates_grid(grid: List[List[List[int]]], field_name: str) -> List[List[List[int]]]:
+    if len(grid) != GRID_SIZE or any(len(row) != GRID_SIZE for row in grid):
+        raise ValueError(f"{field_name} must be a 9x9 grid of lists.")
+    for row in grid:
+        for cell_items in row:
+            if len(cell_items) > GRID_SIZE:
+                raise ValueError(f"Each cell in {field_name} can have at most 9 values.")
+            for val in cell_items:
+                if not isinstance(val, int) or isinstance(val, bool) or not (1 <= val <= 9):
+                    raise ValueError(f"{field_name} values must be integers between 1 and 9.")
+    return grid
+
+
 class HintRequest(BaseModel):
     board: List[List[int]]
     manual_removals: List[List[List[int]]]
@@ -153,16 +167,29 @@ class HintRequest(BaseModel):
     @field_validator("manual_removals")
     @classmethod
     def validate_manual_removals(cls, v: List[List[List[int]]]) -> List[List[List[int]]]:
-        if len(v) != GRID_SIZE or any(len(row) != GRID_SIZE for row in v):
-            raise ValueError("manual_removals must be a 9x9 grid of lists.")
-        for row in v:
-            for cell_removals in row:
-                if len(cell_removals) > GRID_SIZE:
-                    raise ValueError("Each cell can have at most 9 manual removals.")
-                for val in cell_removals:
-                    if not isinstance(val, int) or isinstance(val, bool) or not (1 <= val <= 9):
-                        raise ValueError("manual_removals values must be integers between 1 and 9.")
-        return v
+        return _validate_candidates_grid(v, "manual_removals")
+
+
+class NextHintRequest(BaseModel):
+    board: List[List[int]]
+    original_board: List[List[int]]
+    pencil_marks: List[List[List[int]]]
+    manual_removals: List[List[List[int]]]
+
+    @field_validator("board", "original_board")
+    @classmethod
+    def validate_boards(cls, v: List[List[int]]) -> List[List[int]]:
+        return _validate_board_grid(v)
+
+    @field_validator("pencil_marks")
+    @classmethod
+    def validate_pencil_marks(cls, v: List[List[List[int]]]) -> List[List[List[int]]]:
+        return _validate_candidates_grid(v, "pencil_marks")
+
+    @field_validator("manual_removals")
+    @classmethod
+    def validate_manual_removals(cls, v: List[List[List[int]]]) -> List[List[List[int]]]:
+        return _validate_candidates_grid(v, "manual_removals")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -212,3 +239,21 @@ def get_hints(hint_request: HintRequest) -> Dict[str, List[List[List[int]]]]:
     except Exception as e:
         logger.error("Error getting hints: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to get hints.")
+
+
+@app.post("/api/next-hint")
+def next_hint(request_body: NextHintRequest) -> Dict[str, Any]:
+    """Computes a progressive 3-stage SudokuWiki-aligned coaching hint for the next logical move."""
+    try:
+        logger.info("Computing next move strategy hint...")
+        result = get_next_hint(
+            board=request_body.board,
+            original_board=request_body.original_board,
+            pencil_marks=request_body.pencil_marks,
+            manual_removals=request_body.manual_removals,
+        )
+        logger.info("Next move hint computed: %s (%s)", result["strategy_name"], result["tier"])
+        return result
+    except Exception as e:
+        logger.error("Error computing next move hint: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to compute next move hint.")

@@ -49,12 +49,24 @@ document.addEventListener('DOMContentLoaded', () => {
     // Elements
     const boardElement = document.getElementById('sudoku-board');
     const newGameBtn = document.getElementById('new-game');
+    const nextHintBtn = document.getElementById('next-hint-btn');
     const saveGameBtn = document.getElementById('save-game-btn');
     const numberPalette = document.getElementById('number-palette');
     const checkSolutionBtn = document.getElementById('check-button');
     const statusElement = document.getElementById('status');
     const restartBtn = document.getElementById('restart-button');
     const hintBtn = document.getElementById('hint-button');
+    const hintPanel = document.getElementById('hint-panel');
+    const hintStrategyNameEl = document.getElementById('hint-strategy-name');
+    const hintTierBadgeEl = document.getElementById('hint-tier-badge');
+    const hintWikiLinkEl = document.getElementById('hint-wiki-link');
+    const hintCloseBtn = document.getElementById('hint-close-btn');
+    const hintStageTitleEl = document.getElementById('hint-stage-title');
+    const hintStageTextEl = document.getElementById('hint-stage-text');
+    const hintPrevBtn = document.getElementById('hint-prev-btn');
+    const hintNextBtn = document.getElementById('hint-next-btn');
+    const hintShowCandidatesBtn = document.getElementById('hint-show-candidates-btn');
+    const hintOpenWikiBtn = document.getElementById('hint-open-wiki-btn');
     const helpBtn = document.getElementById('help');
     const helpModal = document.getElementById('help-modal');
     const helpModalCloseBtn = helpModal.querySelector('.close-button');
@@ -116,6 +128,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentDifficulty = 'hard';
     let isSolved = false;
     let lastFocusedElement = null;
+    let activeHint = null;
+    let activeHintStage = 0;
 
     let history = [];
     let historyPointer = -1;
@@ -186,6 +200,7 @@ document.addEventListener('DOMContentLoaded', () => {
         hardDifficultyBtn.disabled = isLoading;
 
         hintBtn.disabled = editDisabled;
+        nextHintBtn.disabled = editDisabled;
         checkSolutionBtn.disabled = editDisabled;
         pencilIcon.disabled = editDisabled;
         penIcon.disabled = editDisabled;
@@ -592,6 +607,110 @@ document.addEventListener('DOMContentLoaded', () => {
         window.open(exportUrl, '_blank', 'noopener,noreferrer');
     }
 
+    function clearActiveHint(redraw = true) {
+        if (!activeHint && hintPanel.hidden) return;
+        activeHint = null;
+        activeHintStage = 0;
+        hintPanel.hidden = true;
+        if (redraw && isGameActive()) {
+            drawBoard();
+        }
+    }
+
+    function shouldOfferShowCandidates(hintData) {
+        if (!hintData || !hintData.needs_pencil_marks || !isGameActive()) return false;
+        const stages = hintData.stages || [];
+        const finalStage = stages[stages.length - 1];
+        const hl = finalStage && finalStage.highlights ? finalStage.highlights : {};
+        const cellsToCheck = [
+            ...(hl.pivot_cells || []),
+            ...(hl.pattern_cells || []),
+            ...(hl.target_cells || []),
+        ];
+        return cellsToCheck.some(([r, c]) => board[r][c] === 0 && pencilMarks[r][c].size === 0);
+    }
+
+    function renderActiveHint() {
+        if (!activeHint || !Array.isArray(activeHint.stages) || activeHint.stages.length === 0) {
+            clearActiveHint();
+            return;
+        }
+        const totalStages = activeHint.stages.length;
+        activeHintStage = Math.max(0, Math.min(activeHintStage, totalStages - 1));
+        const stage = activeHint.stages[activeHintStage];
+
+        hintStrategyNameEl.textContent = activeHint.strategy_name || 'Next Move Hint';
+        hintTierBadgeEl.textContent = activeHint.tier || '';
+        hintTierBadgeEl.hidden = !activeHint.tier;
+
+        if (activeHint.wiki_url) {
+            hintWikiLinkEl.href = activeHint.wiki_url;
+            hintWikiLinkEl.hidden = false;
+        } else {
+            hintWikiLinkEl.hidden = true;
+        }
+
+        hintStageTitleEl.textContent = stage.title || '';
+        hintStageTextEl.textContent = stage.text || '';
+
+        hintPrevBtn.disabled = activeHintStage <= 0;
+        hintNextBtn.disabled = activeHintStage >= totalStages - 1;
+        hintPrevBtn.hidden = totalStages <= 1;
+        hintNextBtn.hidden = totalStages <= 1;
+        hintShowCandidatesBtn.hidden = !shouldOfferShowCandidates(activeHint);
+        hintOpenWikiBtn.hidden = activeHint.move_kind !== 'extreme_fallback';
+
+        hintPanel.hidden = false;
+        drawBoard();
+    }
+
+    async function requestNextMoveHint() {
+        if (!isGameActive() || isSolved || isLoading) return;
+        setLoading(true);
+        const marksAsArrays = pencilMarks.map(row => row.map(s => Array.from(s)));
+        const removalsAsArrays = manualRemovals.map(row => row.map(s => Array.from(s)));
+        const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
+        try {
+            const response = await fetch('/api/next-hint', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    board: board,
+                    original_board: originalBoard,
+                    pencil_marks: marksAsArrays,
+                    manual_removals: removalsAsArrays,
+                }),
+                signal,
+            });
+
+            if (!response.ok) {
+                const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+                throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
+            }
+
+            const data = await response.json();
+            if (!data || !Array.isArray(data.stages) || data.stages.length === 0) {
+                throw new Error('Invalid strategy hint received from server.');
+            }
+
+            activeHint = data;
+            activeHintStage = 0;
+            renderActiveHint();
+            hintPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (error) {
+            console.error('Error requesting next move hint:', error);
+            const reason = error && error.name === 'TimeoutError'
+                ? 'Request timed out. Please try again.'
+                : (error.message || 'Unknown error');
+            setStatusMessage(`Failed to get next move hint: ${reason}`, 'error');
+        } finally {
+            cleanup();
+            setLoading(false);
+        }
+    }
+
     function drawBoard() {
         if (!isGameActive()) return;
 
@@ -606,24 +725,47 @@ document.addEventListener('DOMContentLoaded', () => {
         const errorSet = new Set(errorCells.map(([r, c]) => `${r},${c}`));
         const conflictSet = new Set(conflictCells.map(([r, c]) => `${r},${c}`));
 
+        // Active Hint stage highlights (cells & specific pencil-mark digits)
+        const stageHighlights = (activeHint && activeHint.stages && activeHint.stages[activeHintStage])
+            ? (activeHint.stages[activeHintStage].highlights || {})
+            : {};
+        const hintPivotSet = new Set((stageHighlights.pivot_cells || []).map(([r, c]) => `${r},${c}`));
+        const hintPatternSet = new Set((stageHighlights.pattern_cells || []).map(([r, c]) => `${r},${c}`));
+        const hintSecondarySet = new Set((stageHighlights.secondary_cells || []).map(([r, c]) => `${r},${c}`));
+        const hintTargetSet = new Set((stageHighlights.target_cells || []).map(([r, c]) => `${r},${c}`));
+
+        const hintKeepMap = new Map();
+        (stageHighlights.keep_candidates || []).forEach(entry => {
+            hintKeepMap.set(`${entry.cell[0]},${entry.cell[1]}`, new Set(entry.digits));
+        });
+        const hintElimMap = new Map();
+        (stageHighlights.eliminate_candidates || []).forEach(entry => {
+            hintElimMap.set(`${entry.cell[0]},${entry.cell[1]}`, new Set(entry.digits));
+        });
+
         for (let r = 0; r < GRID_SIZE; r++) {
             for (let c = 0; c < GRID_SIZE; c++) {
                 const cellElement = cellElements[r][c];
+                const coordKey = `${r},${c}`;
                 const currentVal = board[r][c];
                 const originalVal = originalBoard[r][c];
                 const currentPencilMarks = pencilMarks[r][c];
                 const sortedMarks = currentPencilMarks.size > 0
                     ? Array.from(currentPencilMarks).sort((a, b) => a - b)
                     : [];
+                const keepDigitsSet = hintKeepMap.get(coordKey);
+                const elimDigitsSet = hintElimMap.get(coordKey);
+                const keepSig = keepDigitsSet ? Array.from(keepDigitsSet).sort((a, b) => a - b).join('') : '';
+                const elimSig = elimDigitsSet ? Array.from(elimDigitsSet).sort((a, b) => a - b).join('') : '';
 
-                // Compute deterministic content signature for double-buffered DOM updates
+                // Compute deterministic content signature (including active hint pill classes)
                 let contentKey;
                 if (originalVal !== 0) {
                     contentKey = `O${originalVal}`;
                 } else if (currentVal !== 0) {
                     contentKey = `U${currentVal}`;
                 } else {
-                    contentKey = `P${sortedMarks.join('')}`;
+                    contentKey = `P${sortedMarks.join('')}|K${keepSig}|E${elimSig}`;
                 }
 
                 if (previousContentKey[r][c] !== contentKey) {
@@ -641,6 +783,11 @@ document.addEventListener('DOMContentLoaded', () => {
                                 mark.classList.add('pencil-mark');
                                 if (currentPencilMarks.has(i)) {
                                     mark.textContent = String(i);
+                                    if (elimDigitsSet && elimDigitsSet.has(i)) {
+                                        mark.classList.add('hint-eliminate');
+                                    } else if (keepDigitsSet && keepDigitsSet.has(i)) {
+                                        mark.classList.add('hint-keep');
+                                    }
                                 }
                                 pencilContainer.appendChild(mark);
                             }
@@ -650,7 +797,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     previousContentKey[r][c] = contentKey;
                 }
 
-                const coordKey = `${r},${c}`;
                 const hasError = errorSet.has(coordKey);
                 const hasConflict = conflictSet.has(coordKey);
                 const isSelected = r === selectedRow && c === selectedCol;
@@ -669,6 +815,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (selectedNum !== 0 && cellVal === selectedNum) {
                     newClasses.add('highlighted');
                 }
+
+                if (hintSecondarySet.has(coordKey)) newClasses.add('hint-secondary');
+                if (hintPatternSet.has(coordKey)) newClasses.add('hint-pattern');
+                if (hintPivotSet.has(coordKey)) newClasses.add('hint-pivot');
+                if (hintTargetSet.has(coordKey)) newClasses.add('hint-target');
 
                 if (isSelected) {
                     newClasses.add('selected');
@@ -782,6 +933,7 @@ document.addEventListener('DOMContentLoaded', () => {
             initPencilMarks();
             initManualRemovals();
             resetHistory();
+            clearActiveHint(false);
             setPencilMode(false, true);
 
             drawBoard();
@@ -839,6 +991,7 @@ document.addEventListener('DOMContentLoaded', () => {
         conflictCells = [];
         isSolved = false;
         hintsLoaded = false;
+        clearActiveHint(false);
         setPencilMode(false, true);
         drawBoard();
         saveState();
@@ -860,8 +1013,11 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    async function getHints() {
+    async function getHints({ preserveActiveHint = false } = {}) {
         if (!isGameActive() || isSolved || isLoading) return;
+        if (!preserveActiveHint) {
+            clearActiveHint(false);
+        }
         setLoading(true);
         const removalsAsArrays = manualRemovals.map(row => row.map(s => Array.from(s)));
         const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
@@ -906,19 +1062,23 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             hintsLoaded = true;
-            drawBoard();
+            if (preserveActiveHint && activeHint) {
+                renderActiveHint();
+            } else {
+                drawBoard();
+            }
             saveState({ isHintOnly: true });
             if (hasDeadEndCell || conflictCells.length > 0) {
-                setStatusMessage('Hints loaded (some cells have no valid candidates — check your entries).', 'info');
+                setStatusMessage('Pencil marks loaded (some cells have no valid candidates — check your entries).', 'info');
             } else {
-                setStatusMessage('Hints loaded.', 'info');
+                setStatusMessage('Pencil marks loaded.', 'info');
             }
         } catch (error) {
             console.error('Error getting hints:', error);
             const reason = error && error.name === 'TimeoutError'
                 ? 'Request timed out. Please try again.'
                 : (error.message || 'Unknown error');
-            setStatusMessage(`Failed to get hints: ${reason}`, 'error');
+            setStatusMessage(`Failed to load pencil marks: ${reason}`, 'error');
         } finally {
             cleanup();
             setLoading(false);
@@ -941,6 +1101,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isCorrect) {
             isSolved = true;
             pauseTimer();
+            clearActiveHint(false);
             errorCells = [];
             conflictCells = [];
             safeStorageRemove(SAVED_GAME_KEY);
@@ -997,6 +1158,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        const prevBoardVal = board[r][c];
         if (errorCells.length > 0 || statusElement.classList.contains('error')) {
             setStatusMessage('');
         }
@@ -1016,6 +1178,38 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (autoUpdatePencilEntries && board[r][c] !== 0) {
             updatePencilMarks(r, c, board[r][c]);
+        }
+
+        // Check whether the user completed or moved past the active hint
+        if (activeHint) {
+            const comp = activeHint.expected_completion || {};
+            const placements = comp.placements || [];
+            const eliminations = comp.eliminations || [];
+            const clearCells = comp.clear_cells || [];
+
+            if (placements.length > 0 && placements.every(p => board[p.cell[0]][p.cell[1]] === p.digit)) {
+                clearActiveHint(false);
+                setStatusMessage('Nice! Hint move applied.', 'success');
+            } else if (
+                eliminations.length > 0 &&
+                eliminations.every(e => {
+                    const [er, ec] = e.cell;
+                    return board[er][ec] !== 0 || e.digits.every(
+                        d => !pencilMarks[er][ec].has(d) && (manualRemovals[er][ec].has(d) || pencilMarks[er][ec].size > 0)
+                    );
+                })
+            ) {
+                clearActiveHint(false);
+                setStatusMessage('Nice! Candidate elimination complete.', 'success');
+            } else if (
+                clearCells.length > 0 &&
+                clearCells.some(([cr, cc]) => board[cr][cc] === 0 || (solution[cr] && board[cr][cc] === solution[cr][cc]))
+            ) {
+                clearActiveHint(false);
+                setStatusMessage('Board issue cleared.', 'info');
+            } else if (board[r][c] !== prevBoardVal) {
+                clearActiveHint(false);
+            }
         }
 
         updateConflicts();
@@ -1050,6 +1244,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function applyState(state) {
+        clearActiveHint(false);
         board = state.board.map(row => [...row]);
         pencilMarks = state.pencilMarks.map(row => row.map(set => new Set(set)));
         manualRemovals = state.manualRemovals.map(row => row.map(set => new Set(set)));
@@ -1155,6 +1350,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 return;
             }
+            if (!isLoading && activeHint) {
+                clearActiveHint();
+                return;
+            }
             if (!isLoading && selectedCell) {
                 selectedCell = null;
                 drawBoard();
@@ -1251,6 +1450,9 @@ document.addEventListener('DOMContentLoaded', () => {
             case 'p':
                 if (isGameActive() && !isSolved) setPencilMode(!pencilMode);
                 break;
+            case 'm':
+                requestNextMoveHint();
+                break;
             case 'h':
                 getHints();
                 break;
@@ -1326,6 +1528,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
     restartBtn.addEventListener('click', () => { if (!isLoading) restartGame(); });
     hintBtn.addEventListener('click', () => { if (!isLoading) getHints(); });
+    nextHintBtn.addEventListener('click', () => { if (!isLoading) requestNextMoveHint(); });
+    hintCloseBtn.addEventListener('click', () => clearActiveHint());
+    hintPrevBtn.addEventListener('click', () => {
+        if (activeHint && activeHintStage > 0) {
+            activeHintStage--;
+            renderActiveHint();
+        }
+    });
+    hintNextBtn.addEventListener('click', () => {
+        if (activeHint && activeHintStage < activeHint.stages.length - 1) {
+            activeHintStage++;
+            renderActiveHint();
+        }
+    });
+    hintShowCandidatesBtn.addEventListener('click', () => {
+        if (!isLoading) getHints({ preserveActiveHint: true });
+    });
+    hintOpenWikiBtn.addEventListener('click', () => openInSudokuWiki());
     checkSolutionBtn.addEventListener('click', () => { if (!isLoading) checkSolution(false); });
     helpBtn.addEventListener('click', () => { if (!isLoading) showHelp(); });
     helpModalCloseBtn.addEventListener('click', hideHelp);
