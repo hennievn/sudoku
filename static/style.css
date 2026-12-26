@@ -326,6 +326,7 @@ h1 {
     justify-content: center;
     align-items: center;
     font-size: 0.85rem;
+    font-size: clamp(0.85rem, 2.4cqi, 1.15rem);
     font-weight: 500;
     color: var(--pencil-mark-color);
     user-select: none;
@@ -431,8 +432,8 @@ h1 {
 
 .cell.original,
 .cell.user-entered {
-    font-size: clamp(1.1rem, 3.8vmin, 2.1rem);
-    font-size: clamp(1rem, 5.8cqi, 2.2rem);
+    font-size: clamp(1.1rem, 3.8vmin, 2.8rem);
+    font-size: clamp(1rem, 5.8cqi, 2.85rem);
     line-height: 1;
 }
 
@@ -459,8 +460,8 @@ h1 {
 }
 
 .pencil-mark {
-    font-size: clamp(0.5rem, 1.5vmin, 0.82rem);
-    font-size: clamp(0.48rem, 2.25cqi, 0.85rem);
+    font-size: clamp(0.5rem, 1.5vmin, 1.05rem);
+    font-size: clamp(0.48rem, 2.25cqi, 1.1rem);
     color: var(--pencil-mark-color);
     display: flex;
     justify-content: center;
@@ -885,6 +886,42 @@ button:focus-visible {
     background-color: var(--status-error-bg-color);
 }
 
+/* Tablet Portrait (>= 600px width, e.g., Kindle Fire HD 10 / iPad):
+   Expand board & column smoothly while capping keypad row height so extra
+   screen space goes to the playing board without affecting phones (< 600px). */
+@media (orientation: portrait) and (min-width: 600px) {
+    body {
+        padding: 12px 20px;
+    }
+
+    #main-content {
+        row-gap: 10px;
+        width: min(100%, clamp(420px, calc(100dvh - 380px), 740px));
+    }
+
+    #board-wrapper {
+        width: 100%;
+    }
+
+    #number-palette {
+        gap: 10px;
+    }
+
+    .palette-number,
+    button.palette-icon {
+        aspect-ratio: auto;
+        height: clamp(48px, 5.4dvh, 64px);
+    }
+
+    .palette-number {
+        font-size: clamp(1.35rem, 2.5vw, 1.75rem);
+    }
+
+    button.palette-icon {
+        font-size: clamp(1.5rem, 2.8vw, 1.95rem);
+    }
+}
+
 /* Landscape Mode Styles (2-Column Grid gated by min-width: 640px) */
 @media (orientation: landscape) and (min-width: 640px) {
     #main-content {
@@ -916,17 +953,17 @@ button:focus-visible {
 /* Tall Landscape (>= 600px height): 3x6 Sidebar Palette */
 @media (orientation: landscape) and (min-width: 640px) and (min-height: 600px) {
     #main-content {
-        grid-template-columns: auto clamp(250px, 27vw, 305px);
+        grid-template-columns: auto clamp(255px, 27vw, 325px);
         column-gap: 24px;
         row-gap: 10px;
     }
 
     body.left-handed #main-content {
-        grid-template-columns: clamp(250px, 27vw, 305px) auto;
+        grid-template-columns: clamp(255px, 27vw, 325px) auto;
     }
 
     #board-wrapper {
-        width: min(84dvh, calc(100vw - clamp(250px, 27vw, 305px) - 44px), 560px);
+        width: min(calc(100dvh - 28px), calc(100vw - clamp(255px, 27vw, 325px) - 48px), 720px);
         max-width: none;
     }
 
@@ -979,7 +1016,7 @@ button:focus-visible {
     }
 
     #board-wrapper {
-        width: min(88dvh, calc(100vw - clamp(240px, 38vw, 320px) - 34px), 520px);
+        width: min(calc(100dvh - 18px), calc(100vw - clamp(240px, 38vw, 320px) - 34px), 575px);
         max-width: none;
     }
 

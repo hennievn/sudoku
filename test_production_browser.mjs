@@ -370,6 +370,41 @@ async function runBrowserTests({ url, timeoutMs }) {
             `Portrait horizontal overflow: scrollW=${portraitRects.scrollW}, innerW=${portraitRects.innerW}`
         );
 
+        // Tablet Portrait viewport check (Kindle Fire HD 10: 815x1132 CSS px) while LH mode is active
+        await sendPage('Emulation.setDeviceMetricsOverride', {
+            width: 815,
+            height: 1132,
+            deviceScaleFactor: 1.5,
+            mobile: true,
+        });
+        await sleep(150);
+        const tabletPortraitRects = await evalJS(`(() => {
+            const board = document.getElementById('board-wrapper').getBoundingClientRect();
+            const sidebar = document.getElementById('controls-sidebar').getBoundingClientRect();
+            const palette = document.getElementById('number-palette').getBoundingClientRect();
+            return {
+                boardWidth: Math.round(board.width),
+                boardBottom: board.bottom,
+                sidebarTop: sidebar.top,
+                paletteBottom: palette.bottom,
+                scrollW: document.documentElement.scrollWidth,
+                innerW: window.innerWidth,
+                innerH: window.innerHeight,
+            };
+        })()`);
+        assert(
+            tabletPortraitRects.sidebarTop >= tabletPortraitRects.boardBottom - 2,
+            `Tablet portrait expected stacked layout even in LH mode: board.bottom=${tabletPortraitRects.boardBottom}, sidebar.top=${tabletPortraitRects.sidebarTop}`
+        );
+        assert(
+            tabletPortraitRects.scrollW <= tabletPortraitRects.innerW + 2,
+            `Tablet portrait horizontal overflow: scrollW=${tabletPortraitRects.scrollW}, innerW=${tabletPortraitRects.innerW}`
+        );
+        assert(
+            tabletPortraitRects.paletteBottom <= tabletPortraitRects.innerH + 2,
+            `Tablet portrait vertical overflow: palette.bottom=${tabletPortraitRects.paletteBottom}, innerH=${tabletPortraitRects.innerH}`
+        );
+
         // Restore desktop landscape & close Settings with Escape
         await sendPage('Emulation.setDeviceMetricsOverride', {
             width: 1280,
@@ -383,7 +418,7 @@ async function runBrowserTests({ url, timeoutMs }) {
             `getComputedStyle(document.getElementById('settings-modal')).display === 'none'`,
             'settings modal closed via Escape'
         );
-        console.log('PASS [Browser] Responsive geometry: Tall Landscape RH -> LH swap & Portrait stacking');
+        console.log(`PASS [Browser] Responsive geometry: Tall Landscape RH -> LH swap, Phone Portrait, & Tablet Portrait (board=${tabletPortraitRects.boardWidth}px)`);
 
         // 3. Theme toggle, Auto-fill Pencil Marks (H), Pen Input, Undo, Redo, Clear
         const themeAfter = await evalJS(`(() => {
@@ -607,7 +642,7 @@ async function runBrowserTests({ url, timeoutMs }) {
                 try { proc.kill('SIGTERM'); } catch {}
             });
         }
-        await fs.rm(tmpDir, { recursive: true, force: true });
+        await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
     }
 }
 
