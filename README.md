@@ -43,6 +43,28 @@ Open your browser and navigate to `http://127.0.0.1:8000` to play the game.
 
 ---
 
+## Automated Testing
+
+Both test suites run with zero extra package installations (standard Python 3 + Node 22+/Google Chrome for real-browser E2E checks):
+
+```bash
+# Offline strategy engine unit & soundness tests (all 21 SudokuWiki strategies)
+python3 test_hint_engine.py
+
+# Full automated production test against https://sudoku.vanniekerks.net/
+# (HTTP/API/security/gameplay checks + headless Chrome responsive & UI E2E)
+python3 test_production.py
+
+# Target a local dev server or run only one layer:
+python3 test_production.py --api-only
+python3 test_production.py --browser-only
+python3 test_production.py --url http://127.0.0.1:8000
+```
+
+A full production run makes only 4 `GET /api/new-game` calls total (staying well within the 20 requests / 60 seconds per-IP rate limit).
+
+---
+
 ## Production Deployment (VPS Guide)
 
 This application is designed to run behind **Caddy** and **Systemd**.
