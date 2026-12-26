@@ -1,23 +1,22 @@
 # Sudoku Game
 
-A simple, fast Sudoku game designed to run on a local machine or a remote VPS.
+A fast, accessible Sudoku web application designed to run locally or on a public VPS.
 
-This application uses the custom Python solver library `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for difficulty validation and hint processing, alongside a modern, optimized double-buffered Vanilla JS and CSS frontend.
+The backend uses `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for puzzle generation and candidate hints alongside a pure-Python singles grader and MRV backtracking fallback, paired with a responsive, WCAG-checked Vanilla JS and CSS frontend.
 
-* **Fonts**: Premium Roboto font family.
-* **Layouts**: Fully responsive layouts optimized for both Portrait and Landscape viewports (with auto-rearranging palettes).
-* **Controls**: Fully interactive number palette, custom settings, live conflict detection, multi-step undo/redo, and direct export to [SudokuWiki.org](https://www.sudokuwiki.org/).
-* **Keyboard Navigation**: Select cells using your mouse or focus the board and navigate smoothly using the standard **Arrow Keys** (`ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`).
+* **Layouts & Coordinates**: Responsive Portrait (`6×3` keypad) and Landscape (`2-column` with `3×6` or compact `6×3` keypad) layouts with `A–J` row and `1–9` column grid coordinates.
+* **Auto-Save & Controls**: Automatically resumes unfinished puzzles across reloads via `localStorage`, with visibility-aware timing, live rule-conflict highlighting, 100-step undo/redo with coalesced hint updates, and peer-legal export to [SudokuWiki.org](https://www.sudokuwiki.org/).
+* **Keyboard & Accessibility**: Full roving-tabindex grid focus, Arrow-key navigation, dynamic cell ARIA labels, modal focus trapping, and light/dark themes with OS theme detection.
 
 ---
 
 ## Local Development & Setup
 
 ### 1. Requirements
-Ensure you have Python 3.10+ and the `uv` tool installed (or standard `pip`). Using `uv` is highly recommended for speed and reproducibility.
+Ensure you have Python 3.10+ and `uv` installed (or standard `pip`).
 
 ### 2. Environment Setup
-Create a virtual environment and install the required libraries:
+Create a virtual environment and install dependencies:
 
 ```bash
 # Create a virtual environment
@@ -29,12 +28,12 @@ source .venv/bin/activate
 # On Windows:
 .venv\Scripts\activate
 
-# Install locked dependencies
+# Install dependencies
 uv pip install -r requirements.txt
 ```
 
 ### 3. Running the Server Locally
-Launch the FastAPI server in development reload mode:
+Launch the FastAPI server in development reload mode (optionally enabling `/docs` via `SUDOKU_ENABLE_DOCS=1`):
 
 ```bash
 uvicorn main:app --reload
@@ -46,24 +45,29 @@ Open your browser and navigate to `http://127.0.0.1:8000` to play the game.
 
 ## Production Deployment (VPS Guide)
 
-This application is optimized to run behind a reverse proxy like **Caddy** and managed as a service using **Systemd**.
+This application is designed to run behind **Caddy** and **Systemd**.
 
 ### 1. Caddy Server Setup
-Add a reverse-proxy entry in your `/etc/caddy/Caddyfile` to securely map your domain name and forward requests:
+Add a reverse-proxy entry in `/etc/caddy/Caddyfile`:
 
 ```caddy
 sudoku.vanniekerks.net {
+    request_body {
+        max_size 16KB
+    }
+
     # Reverse proxy requests to the local Uvicorn application server
     reverse_proxy 127.0.0.1:8000
-    
+
     # Enable standard compression
     encode gzip zstd
-    
-    # Optional security headers
+
+    # Security headers
     header {
         X-Content-Type-Options nosniff
         X-Frame-Options DENY
-        Referrer-Policy no-referrer-when-downgrade
+        Referrer-Policy strict-origin-when-cross-origin
+        Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none';"
     }
 }
 ```
@@ -74,9 +78,7 @@ sudo systemctl restart caddy
 ```
 
 ### 2. Systemd Service Configuration
-To ensure the backend application runs continuously and restarts automatically if the VPS reboots, create a Systemd service file.
-
-Create a new file: `/etc/systemd/system/sudoku.service` with the following configuration (adjusting paths to match your project path and username):
+Create `/etc/systemd/system/sudoku.service` (adjusting paths and username as needed):
 
 ```ini
 [Unit]
@@ -86,7 +88,6 @@ After=network.target
 [Service]
 User=hennie
 WorkingDirectory=/home/hennie/Play/sudoku
-# Use the python executable inside the local uv virtual environment
 ExecStart=/home/hennie/Play/sudoku/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000 --workers 2
 Restart=always
 RestartSec=5
@@ -98,7 +99,7 @@ Environment=PYTHONUNBUFFERED=1
 WantedBy=multi-user.target
 ```
 
-Reload the systemd daemon, enable the service to start at boot, and run the service:
+Reload Systemd, enable, and start the service:
 
 ```bash
 sudo systemctl daemon-reload
@@ -106,11 +107,7 @@ sudo systemctl enable sudoku.service
 sudo systemctl start sudoku.service
 ```
 
-To monitor application logs, run:
+Monitor application logs:
 ```bash
 sudo journalctl -u sudoku.service -f
 ```
-
----
-
-*Feel free to use and modify. The visual client features optimized rendering checks and a responsive layout for mobile and desktop screens.*

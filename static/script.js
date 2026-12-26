@@ -1,5 +1,51 @@
 document.addEventListener('DOMContentLoaded', () => {
-    const BASE_URL = '';
+    const GRID_SIZE = 9;
+    const MAX_HISTORY_SIZE = 100;
+    const FETCH_TIMEOUT_MS = 15000;
+    const SAVED_GAME_KEY = 'sudokuActiveGame_v1';
+    const ROW_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J'];
+
+    // Safe localStorage wrappers for privacy-restricted browsers and sandboxed iframes
+    function safeStorageGet(key) {
+        try {
+            return window.localStorage.getItem(key);
+        } catch {
+            return null;
+        }
+    }
+
+    function safeStorageSet(key, value) {
+        try {
+            window.localStorage.setItem(key, value);
+        } catch {
+            // Storage unavailable or quota exceeded; degrade gracefully
+        }
+    }
+
+    function safeStorageRemove(key) {
+        try {
+            window.localStorage.removeItem(key);
+        } catch {
+            // Ignore storage errors
+        }
+    }
+
+    function createTimeoutSignal(ms) {
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
+        }
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => {
+            const err = new Error('Request timed out.');
+            err.name = 'TimeoutError';
+            controller.abort(err);
+        }, ms);
+        return {
+            signal: controller.signal,
+            cleanup: () => clearTimeout(timeoutId),
+        };
+    }
+
     // Elements
     const boardElement = document.getElementById('sudoku-board');
     const newGameBtn = document.getElementById('new-game');
@@ -11,10 +57,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const hintBtn = document.getElementById('hint-button');
     const helpBtn = document.getElementById('help');
     const helpModal = document.getElementById('help-modal');
-    const closeModalBtn = document.querySelector('.close-button');
+    const helpModalCloseBtn = helpModal.querySelector('.close-button');
     const solvedModal = document.getElementById('solved-modal');
+    const solvedModalCloseBtn = solvedModal.querySelector('.close-button');
+    const solvedSummaryElement = document.getElementById('solved-summary');
     const newGameSolvedBtn = document.getElementById('new-game-solved');
     const difficultyModal = document.getElementById('difficulty-modal');
+    const difficultyModalCloseBtn = difficultyModal.querySelector('.close-button');
+    const difficultyErrorElement = document.getElementById('difficulty-error');
     const easyDifficultyBtn = document.getElementById('easy-difficulty-btn');
     const mediumDifficultyBtn = document.getElementById('medium-difficulty-btn');
     const hardDifficultyBtn = document.getElementById('hard-difficulty-btn');
@@ -22,15 +72,29 @@ document.addEventListener('DOMContentLoaded', () => {
     const penIcon = document.getElementById('pen-icon');
     const backspaceIcon = document.getElementById('backspace-icon');
     const themeToggle = document.getElementById('theme-toggle');
-    const loadingIndicator = document.getElementById('loading-indicator'); // New: Get loading indicator
+    const loadingIndicator = document.getElementById('loading-indicator');
     const settingsBtn = document.getElementById('settings-btn');
     const settingsModal = document.getElementById('settings-modal');
     const settingsModalCloseBtn = settingsModal.querySelector('.close-button');
     const errorCheckModeToggle = document.getElementById('error-check-mode-toggle');
     const autoUpdatePencilToggle = document.getElementById('auto-update-pencil-toggle');
+    const timerDisplay = document.getElementById('timer');
+    const undoButton = document.getElementById('undo-button');
+    const redoButton = document.getElementById('redo-button');
+
+    // Cache board cells, coordinate labels, and palette buttons once
+    const cellElements = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null));
+    boardElement.querySelectorAll('.cell').forEach(cell => {
+        const r = parseInt(cell.dataset.row, 10);
+        const c = parseInt(cell.dataset.col, 10);
+        cellElements[r][c] = cell;
+    });
+    const rowLabelElements = Array.from(document.querySelectorAll('.row-label'));
+    const colLabelElements = Array.from(document.querySelectorAll('.col-label'));
+    const paletteNumberButtons = Array.from(numberPalette.querySelectorAll('.palette-number'));
+    const allModals = [difficultyModal, helpModal, settingsModal, solvedModal];
 
     // Game state
-    const GRID_SIZE = 9; // New constant
     let board = [];
     let originalBoard = [];
     let solution = [];
@@ -38,84 +102,202 @@ document.addEventListener('DOMContentLoaded', () => {
     let manualRemovals = [];
     let selectedCell = null;
     let pencilMode = false;
+    let hintsLoaded = false;
     let errorCheckMode = true;
     let autoUpdatePencilEntries = true;
-    let timerInterval;
-    let startTime;
+    let timerInterval = null;
+    let accumulatedElapsedMs = 0;
+    let timerStartedAt = null;
     let errorCells = [];
-    let conflictCells = []; // New: for real-time conflicts
-    let currentDifficulty = 'hard'; // Default difficulty
+    let conflictCells = [];
+    let currentDifficulty = 'hard';
+    let isSolved = false;
+    let lastFocusedElement = null;
 
     let history = [];
     let historyPointer = -1;
-    const MAX_HISTORY_SIZE = 100; // Extended in-game history size
 
-    let isLoading = false; // New: Loading state
-    let previousBoard = []; // New: Store previous board state for optimized rendering
-    let previousPencilMarks = []; // New: Store previous pencil marks for optimized rendering
+    let isLoading = false;
+    let previousContentKey = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null));
+    let previousAriaLabel = Array.from({ length: GRID_SIZE }, () => Array(GRID_SIZE).fill(null));
 
     function isGameActive() {
         return Array.isArray(board) && board.length === GRID_SIZE;
     }
 
-    // Helper to manage loading state
+    function getOpenModal() {
+        return allModals.find(modal => modal.style.display !== 'none') || null;
+    }
+
+    function isAnyModalOpen() {
+        return getOpenModal() !== null;
+    }
+
+    function getModalFocusableElements(modal) {
+        return Array.from(
+            modal.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+        ).filter(el => !el.hidden && el.offsetParent !== null);
+    }
+
+    function openModal(modal) {
+        if (modal === difficultyModal) {
+            difficultyModalCloseBtn.hidden = !isGameActive();
+        }
+        const active = document.activeElement;
+        if (!isAnyModalOpen() && active && !allModals.some(m => m.contains(active))) {
+            lastFocusedElement = active;
+        }
+        modal.style.display = 'flex';
+        const focusables = getModalFocusableElements(modal);
+        if (focusables.length > 0) {
+            const preferred = modal === difficultyModal
+                ? (focusables.find(el => el.id === `${currentDifficulty}-difficulty-btn`) || focusables[0])
+                : focusables[0];
+            preferred.focus({ preventScroll: true });
+        }
+    }
+
+    function closeModal(modal) {
+        if (modal.style.display === 'none') return;
+        modal.style.display = 'none';
+        if (!isAnyModalOpen()) {
+            const target = (lastFocusedElement && document.contains(lastFocusedElement))
+                ? lastFocusedElement
+                : (selectedCell || cellElements[0][0]);
+            lastFocusedElement = null;
+            if (target && typeof target.focus === 'function') {
+                target.focus({ preventScroll: true });
+            }
+        }
+    }
+
+    function updateControlsDisabledState() {
+        const editDisabled = isLoading || isSolved || !isGameActive();
+        newGameBtn.disabled = isLoading;
+        saveGameBtn.disabled = isLoading || !isGameActive();
+        restartBtn.disabled = isLoading || !isGameActive();
+        settingsBtn.disabled = isLoading;
+        helpBtn.disabled = isLoading;
+        easyDifficultyBtn.disabled = isLoading;
+        mediumDifficultyBtn.disabled = isLoading;
+        hardDifficultyBtn.disabled = isLoading;
+
+        hintBtn.disabled = editDisabled;
+        checkSolutionBtn.disabled = editDisabled;
+        pencilIcon.disabled = editDisabled;
+        penIcon.disabled = editDisabled;
+        backspaceIcon.disabled = editDisabled;
+        paletteNumberButtons.forEach(btn => {
+            btn.disabled = editDisabled;
+        });
+
+        if (undoButton) {
+            undoButton.disabled = historyPointer <= 0 || isLoading || isSolved;
+        }
+        if (redoButton) {
+            redoButton.disabled = historyPointer >= history.length - 1 || isLoading || isSolved;
+        }
+    }
+
     function setLoading(loading) {
         isLoading = loading;
-        newGameBtn.disabled = loading;
-        hintBtn.disabled = loading;
-        checkSolutionBtn.disabled = loading;
-        restartBtn.disabled = loading;
-        easyDifficultyBtn.disabled = loading;
-        mediumDifficultyBtn.disabled = loading;
-        hardDifficultyBtn.disabled = loading;
-        updateUndoRedoButtons();
-        // Add other buttons that should be disabled during loading
+        updateControlsDisabledState();
+
         if (loading) {
-            loadingIndicator.style.display = 'flex'; // Show spinner
+            loadingIndicator.style.display = 'flex';
             setStatusMessage('Loading...', 'info');
         } else {
-            loadingIndicator.style.display = 'none'; // Hide spinner
-            // Clear loading message if not replaced by another status
+            loadingIndicator.style.display = 'none';
             if (statusElement.textContent === 'Loading...') {
                 setStatusMessage('');
             }
         }
     }
 
-    // Functions
+    function syncThemeToggleUI() {
+        const isDarkMode = document.body.classList.contains('dark-mode');
+        themeToggle.textContent = isDarkMode ? 'dark_mode' : 'light_mode';
+        themeToggle.setAttribute('aria-pressed', String(isDarkMode));
+    }
+
     function toggleTheme() {
         document.body.classList.toggle('dark-mode');
         const isDarkMode = document.body.classList.contains('dark-mode');
-        themeToggle.textContent = isDarkMode ? 'dark_mode' : 'light_mode';
-        localStorage.setItem('theme', isDarkMode ? 'dark' : 'light');
+        syncThemeToggleUI();
+        safeStorageSet('theme', isDarkMode ? 'dark' : 'light');
+    }
+
+    function getElapsedMs() {
+        return accumulatedElapsedMs + (timerStartedAt !== null ? Math.max(0, performance.now() - timerStartedAt) : 0);
+    }
+
+    function formatTime(ms) {
+        const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        if (hours > 0) {
+            return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+        }
+        return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
     }
 
     function updateTimer() {
-        const now = Date.now();
-        const elapsedSeconds = Math.floor((now - startTime) / 1000);
-        const minutes = Math.floor(elapsedSeconds / 60);
-        const seconds = elapsedSeconds % 60;
-        const timerDisplay = document.getElementById('timer');
-        timerDisplay.textContent = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+        timerDisplay.textContent = formatTime(getElapsedMs());
     }
 
-    function startTimer() {
-        startTime = Date.now();
+    function startTimer(initialMs = 0) {
         clearInterval(timerInterval);
+        timerInterval = null;
+        accumulatedElapsedMs = Math.max(0, Number(initialMs) || 0);
+        timerStartedAt = document.hidden ? null : performance.now();
+        updateTimer();
         timerInterval = setInterval(updateTimer, 1000);
     }
 
-    function stopTimer() {
+    function pauseTimer() {
+        if (timerStartedAt !== null) {
+            accumulatedElapsedMs += Math.max(0, performance.now() - timerStartedAt);
+            timerStartedAt = null;
+        }
         clearInterval(timerInterval);
+        timerInterval = null;
+        updateTimer();
+    }
+
+    function resumeTimer() {
+        if (!isGameActive() || isSolved || isLoading || document.hidden) return;
+        if (timerStartedAt === null) {
+            timerStartedAt = performance.now();
+        }
+        if (timerInterval === null) {
+            timerInterval = setInterval(updateTimer, 1000);
+        }
+        updateTimer();
     }
 
     function setStatusMessage(message, type = 'info') {
+        if (!message) {
+            statusElement.textContent = '';
+            statusElement.className = '';
+            return;
+        }
         statusElement.textContent = message;
         statusElement.className = '';
         statusElement.classList.add(type);
     }
 
-    function checkErrors() {
+    function clearDifficultyError() {
+        difficultyErrorElement.hidden = true;
+        difficultyErrorElement.textContent = '';
+    }
+
+    function showDifficultyError(message) {
+        difficultyErrorElement.textContent = message;
+        difficultyErrorElement.hidden = false;
+    }
+
+    function updateErrors() {
         errorCells = [];
         for (let r = 0; r < GRID_SIZE; r++) {
             for (let c = 0; c < GRID_SIZE; c++) {
@@ -126,7 +308,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
         }
-        drawBoard();
     }
 
     // Check for real-time rule conflicts across the board
@@ -141,7 +322,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 const num = board[r][c];
                 if (num === 0) continue;
 
-                // Check row
                 for (let col = 0; col < GRID_SIZE; col++) {
                     if (col !== c && board[r][col] === num) {
                         conflictSet.add(`${r},${c}`);
@@ -149,7 +329,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
 
-                // Check column
                 for (let row = 0; row < GRID_SIZE; row++) {
                     if (row !== r && board[row][c] === num) {
                         conflictSet.add(`${r},${c}`);
@@ -157,7 +336,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
 
-                // Check 3x3 block
                 const startRow = Math.floor(r / 3) * 3;
                 const startCol = Math.floor(c / 3) * 3;
                 for (let row = startRow; row < startRow + 3; row++) {
@@ -174,13 +352,16 @@ document.addEventListener('DOMContentLoaded', () => {
         conflictCells = Array.from(conflictSet).map(coord => coord.split(',').map(Number));
     }
 
-
     function initPencilMarks() {
-        pencilMarks = Array(GRID_SIZE).fill(0).map(() => Array(GRID_SIZE).fill(0).map(() => new Set()));
+        pencilMarks = Array.from({ length: GRID_SIZE }, () =>
+            Array.from({ length: GRID_SIZE }, () => new Set())
+        );
     }
 
     function initManualRemovals() {
-        manualRemovals = Array(GRID_SIZE).fill(0).map(() => Array(GRID_SIZE).fill(0).map(() => new Set()));
+        manualRemovals = Array.from({ length: GRID_SIZE }, () =>
+            Array.from({ length: GRID_SIZE }, () => new Set())
+        );
     }
 
     function resetHistory() {
@@ -192,7 +373,8 @@ document.addEventListener('DOMContentLoaded', () => {
         return {
             board: board.map(row => [...row]),
             pencilMarks: pencilMarks.map(row => row.map(set => new Set(set))),
-            manualRemovals: manualRemovals.map(row => row.map(set => new Set(set)))
+            manualRemovals: manualRemovals.map(row => row.map(set => new Set(set))),
+            hintsLoaded,
         };
     }
 
@@ -220,27 +402,148 @@ document.addEventListener('DOMContentLoaded', () => {
         return true;
     }
 
-    function saveState() {
-        const nextState = cloneState();
+    function persistActiveGame() {
+        if (!isGameActive() || isSolved) {
+            safeStorageRemove(SAVED_GAME_KEY);
+            return;
+        }
+        const payload = {
+            version: 1,
+            difficulty: currentDifficulty,
+            board,
+            originalBoard,
+            solution,
+            pencilMarks: pencilMarks.map(row => row.map(s => Array.from(s))),
+            manualRemovals: manualRemovals.map(row => row.map(s => Array.from(s))),
+            hintsLoaded,
+            elapsedMs: Math.round(getElapsedMs()),
+        };
+        safeStorageSet(SAVED_GAME_KEY, JSON.stringify(payload));
+    }
+
+    function isValidGrid(grid, minVal, maxVal) {
+        if (!Array.isArray(grid) || grid.length !== GRID_SIZE) return false;
+        return grid.every(
+            row => Array.isArray(row) && row.length === GRID_SIZE &&
+                row.every(v => Number.isInteger(v) && v >= minVal && v <= maxVal)
+        );
+    }
+
+    function isValidMarksGrid(grid) {
+        if (!Array.isArray(grid) || grid.length !== GRID_SIZE) return false;
+        return grid.every(
+            row => Array.isArray(row) && row.length === GRID_SIZE &&
+                row.every(
+                    cell => Array.isArray(cell) && cell.length <= GRID_SIZE &&
+                        cell.every(v => Number.isInteger(v) && v >= 1 && v <= 9)
+                )
+        );
+    }
+
+    function restoreSavedGame() {
+        const raw = safeStorageGet(SAVED_GAME_KEY);
+        if (!raw) return false;
+        try {
+            const saved = JSON.parse(raw);
+            if (!saved || saved.version !== 1) return false;
+            if (
+                !isValidGrid(saved.board, 0, 9) ||
+                !isValidGrid(saved.originalBoard, 0, 9) ||
+                !isValidGrid(saved.solution, 1, 9) ||
+                !isValidMarksGrid(saved.pencilMarks) ||
+                !isValidMarksGrid(saved.manualRemovals)
+            ) {
+                safeStorageRemove(SAVED_GAME_KEY);
+                return false;
+            }
+
+            // Do not resume an already-solved board
+            const alreadySolved = saved.board.every((row, r) =>
+                row.every((val, c) => val === saved.solution[r][c])
+            );
+            if (alreadySolved) {
+                safeStorageRemove(SAVED_GAME_KEY);
+                return false;
+            }
+
+            currentDifficulty = ['easy', 'medium', 'hard'].includes(saved.difficulty) ? saved.difficulty : 'hard';
+            board = saved.board.map(row => [...row]);
+            originalBoard = saved.originalBoard.map(row => [...row]);
+            solution = saved.solution.map(row => [...row]);
+            pencilMarks = saved.pencilMarks.map(row => row.map(arr => new Set(arr)));
+            manualRemovals = saved.manualRemovals.map(row => row.map(arr => new Set(arr)));
+            hintsLoaded = Boolean(saved.hintsLoaded);
+            isSolved = false;
+            selectedCell = null;
+            errorCells = [];
+            resetHistory();
+            updateConflicts();
+            drawBoard();
+            saveState();
+            setPencilMode(false, true);
+            startTimer(Number(saved.elapsedMs) || 0);
+            updateControlsDisabledState();
+            setStatusMessage('Resumed unfinished game.', 'info');
+            return true;
+        } catch {
+            safeStorageRemove(SAVED_GAME_KEY);
+            return false;
+        }
+    }
+
+    function saveState({ isHintOnly = false } = {}) {
+        const nextState = { ...cloneState(), isHintOnly };
 
         // Avoid pushing duplicate consecutive states into history
         if (historyPointer >= 0 && statesEqual(history[historyPointer], nextState)) {
+            persistActiveGame();
             return;
         }
 
-        // If we are not at the end of history, truncate the future history
+        // Truncate future redo history when branching
         if (historyPointer < history.length - 1) {
             history = history.slice(0, historyPointer + 1);
         }
 
-        history.push(nextState);
-
-        // Limit history size
-        if (history.length > MAX_HISTORY_SIZE) {
-            history.shift(); // Remove the oldest state
+        // Coalesce consecutive hint-only recalculations so hints stay undoable without bloating history
+        if (isHintOnly && historyPointer >= 0 && history[historyPointer].isHintOnly) {
+            history[historyPointer] = nextState;
+        } else {
+            history.push(nextState);
+            if (history.length > MAX_HISTORY_SIZE) {
+                history.shift();
+            }
+            historyPointer = history.length - 1;
         }
-        historyPointer = history.length - 1;
-        updateUndoRedoButtons();
+
+        updateControlsDisabledState();
+        persistActiveGame();
+    }
+
+    function computePeerCandidateMask(row, col, applyManualRemovals) {
+        const used = new Set();
+        for (let i = 0; i < GRID_SIZE; i++) {
+            const rowVal = board[row][i] || originalBoard[row][i];
+            const colVal = board[i][col] || originalBoard[i][col];
+            if (rowVal) used.add(rowVal);
+            if (colVal) used.add(colVal);
+        }
+        const startRow = Math.floor(row / 3) * 3;
+        const startCol = Math.floor(col / 3) * 3;
+        for (let r = startRow; r < startRow + 3; r++) {
+            for (let c = startCol; c < startCol + 3; c++) {
+                const boxVal = board[r][c] || originalBoard[r][c];
+                if (boxVal) used.add(boxVal);
+            }
+        }
+
+        let mask = 0;
+        for (let k = 1; k <= 9; k++) {
+            if (!used.has(k) && (!applyManualRemovals || !manualRemovals[row][col].has(k))) {
+                mask |= (1 << (k - 1));
+            }
+        }
+        return mask;
     }
 
     function generateSudokuString() {
@@ -249,29 +552,25 @@ document.addEventListener('DOMContentLoaded', () => {
             for (let c = 0; c < GRID_SIZE; c++) {
                 let n;
                 if (originalBoard[r][c] !== 0) {
-                    // Clue: 1-9
                     n = originalBoard[r][c];
                 } else if (board[r][c] !== 0) {
-                    // Solved cell (user entered): 10-18
                     n = board[r][c] + 9;
                 } else {
-                    // Candidates
                     let mask = 0;
                     const marks = pencilMarks[r][c];
                     if (marks.size === 0) {
-                        // If no marks and empty, assume all candidates (511)
-                        mask = 511;
+                        // Compute peer-legal candidates; guard mask === 0 because 0 + 18 = 18 collides with user digit 9
+                        mask = computePeerCandidateMask(r, c, true)
+                            || computePeerCandidateMask(r, c, false)
+                            || 511;
                     } else {
                         for (let k = 1; k <= 9; k++) {
                             if (marks.has(k)) {
                                 mask |= (1 << (k - 1));
                             }
                         }
+                        if (mask === 0) mask = 511;
                     }
-                    // Candidates: 19+ (18 is offset for 0 candidates, but logic says candidates > 0)
-                    // The spec says: candidates + 18.
-                    // If mask is 1 (candidate 1), n = 19.
-                    // If mask is 511 (all), n = 529.
                     n = mask + 18;
                 }
 
@@ -287,249 +586,290 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!isGameActive()) return;
         const sudokuString = generateSudokuString();
         const exportUrl = `https://www.sudokuwiki.org/sudoku.htm?bd=${sudokuString}`;
-        window.open(exportUrl, '_blank');
+        window.open(exportUrl, '_blank', 'noopener,noreferrer');
     }
 
     function drawBoard() {
-        const boardState = {
-            selectedRow: selectedCell ? parseInt(selectedCell.dataset.row) : -1,
-            selectedCol: selectedCell ? parseInt(selectedCell.dataset.col) : -1,
-        };
+        if (!isGameActive()) return;
 
-        // Initialize previousBoard and previousPencilMarks if this is the first draw
-        if (previousBoard.length === 0 || previousBoard[0].length === 0) { // Check for empty array or empty inner arrays
-            for (let r = 0; r < GRID_SIZE; r++) {
-                previousBoard.push(Array(GRID_SIZE).fill(0));
-                previousPencilMarks.push(Array(GRID_SIZE).fill(0).map(() => new Set()));
-            }
-        }
+        const selectedRow = selectedCell ? parseInt(selectedCell.dataset.row, 10) : -1;
+        const selectedCol = selectedCell ? parseInt(selectedCell.dataset.col, 10) : -1;
+        const selectedNum = (selectedRow !== -1 && selectedCol !== -1)
+            ? (board[selectedRow][selectedCol] || originalBoard[selectedRow][selectedCol])
+            : 0;
+        const tabRow = selectedRow !== -1 ? selectedRow : 0;
+        const tabCol = selectedCol !== -1 ? selectedCol : 0;
+
+        const errorSet = new Set(errorCells.map(([r, c]) => `${r},${c}`));
+        const conflictSet = new Set(conflictCells.map(([r, c]) => `${r},${c}`));
 
         for (let r = 0; r < GRID_SIZE; r++) {
             for (let c = 0; c < GRID_SIZE; c++) {
-                let cellElement = boardElement.querySelector(`[data-row='${r}'][data-col='${c}']`);
-
+                const cellElement = cellElements[r][c];
                 const currentVal = board[r][c];
                 const originalVal = originalBoard[r][c];
                 const currentPencilMarks = pencilMarks[r][c];
+                const sortedMarks = currentPencilMarks.size > 0
+                    ? Array.from(currentPencilMarks).sort((a, b) => a - b)
+                    : [];
 
-                const prevVal = previousBoard[r][c];
-                const prevPencilMarks = previousPencilMarks[r][c];
-
-                // Check if content needs update
-                let contentChanged = false;
+                // Compute deterministic content signature for double-buffered DOM updates
+                let contentKey;
                 if (originalVal !== 0) {
-                    if (cellElement.textContent !== String(originalVal) || cellElement.classList.contains('user-entered')) {
-                        cellElement.textContent = originalVal;
-                        contentChanged = true;
-                    }
+                    contentKey = `O${originalVal}`;
                 } else if (currentVal !== 0) {
-                    if (cellElement.textContent !== String(currentVal) || cellElement.classList.contains('original') || cellElement.innerHTML.includes('div')) {
-                        cellElement.innerHTML = ''; // Explicitly clear the cell
-                        cellElement.textContent = currentVal;
-                        contentChanged = true;
-                    }
+                    contentKey = `U${currentVal}`;
                 } else {
-                    // Check pencil marks
-                    const currentMarksArray = Array.from(currentPencilMarks).sort().join('');
-                    const prevMarksArray = Array.from(prevPencilMarks).sort().join('');
+                    contentKey = `P${sortedMarks.join('')}`;
+                }
 
-                    if (currentMarksArray !== prevMarksArray || cellElement.textContent !== '') {
-                        cellElement.innerHTML = ''; // Clear existing content
-                        if (currentPencilMarks.size > 0) {
+                if (previousContentKey[r][c] !== contentKey) {
+                    if (originalVal !== 0) {
+                        cellElement.textContent = String(originalVal);
+                    } else if (currentVal !== 0) {
+                        cellElement.textContent = String(currentVal);
+                    } else {
+                        cellElement.innerHTML = '';
+                        if (sortedMarks.length > 0) {
                             const pencilContainer = document.createElement('div');
                             pencilContainer.classList.add('pencil-grid');
                             for (let i = 1; i <= GRID_SIZE; i++) {
                                 const mark = document.createElement('div');
                                 mark.classList.add('pencil-mark');
                                 if (currentPencilMarks.has(i)) {
-                                    mark.textContent = i;
+                                    mark.textContent = String(i);
                                 }
                                 pencilContainer.appendChild(mark);
                             }
                             cellElement.appendChild(pencilContainer);
                         }
-                        contentChanged = true;
                     }
+                    previousContentKey[r][c] = contentKey;
                 }
 
-                // Check if classes need update
-                let classesChanged = false;
-                const newClasses = new Set();
-                newClasses.add('cell'); // Always has 'cell' class
+                const coordKey = `${r},${c}`;
+                const hasError = errorSet.has(coordKey);
+                const hasConflict = conflictSet.has(coordKey);
+                const isSelected = r === selectedRow && c === selectedCol;
 
-                if (errorCells.some(err => err[0] === r && err[1] === c)) {
-                    newClasses.add('error');
-                }
-                if (conflictCells.some(conf => conf[0] === r && conf[1] === c)) {
-                    newClasses.add('conflict');
-                }
+                // Compute full class set in a single pass
+                const newClasses = new Set(['cell']);
+                if (hasError) newClasses.add('error');
+                if (hasConflict) newClasses.add('conflict');
                 if (originalVal !== 0) {
                     newClasses.add('original');
                 } else if (currentVal !== 0) {
                     newClasses.add('user-entered');
                 }
 
-                // Add selected class to newClasses if this is the selected cell
-                if (r === boardState.selectedRow && c === boardState.selectedCol) {
-                    newClasses.add('selected');
+                const cellVal = currentVal || originalVal;
+                if (selectedNum !== 0 && cellVal === selectedNum) {
+                    newClasses.add('highlighted');
                 }
 
-                // Add cross-highlighted class if cell shares row, col, or box with selected cell
-                if (boardState.selectedRow !== -1 && boardState.selectedCol !== -1) {
-                    const isSameRow = (r === boardState.selectedRow);
-                    const isSameCol = (c === boardState.selectedCol);
-                    const isSameBox = (Math.floor(r / 3) === Math.floor(boardState.selectedRow / 3) &&
-                                       Math.floor(c / 3) === Math.floor(boardState.selectedCol / 3));
-                    const isSelf = (r === boardState.selectedRow && c === boardState.selectedCol);
-
-                    if ((isSameRow || isSameCol || isSameBox) && !isSelf) {
+                if (isSelected) {
+                    newClasses.add('selected');
+                } else if (selectedRow !== -1 && selectedCol !== -1) {
+                    const isSameRow = r === selectedRow;
+                    const isSameCol = c === selectedCol;
+                    const isSameBox = Math.floor(r / 3) === Math.floor(selectedRow / 3) &&
+                                      Math.floor(c / 3) === Math.floor(selectedCol / 3);
+                    if (isSameRow || isSameCol || isSameBox) {
                         newClasses.add('cross-highlighted');
                     }
                 }
 
-                // Compare current classes with newClasses
                 const currentClasses = new Set(cellElement.classList);
                 if (currentClasses.size !== newClasses.size || ![...currentClasses].every(cls => newClasses.has(cls))) {
-                    cellElement.className = ''; // Clear all existing classes
-                    newClasses.forEach(cls => cellElement.classList.add(cls));
-                    classesChanged = true;
+                    cellElement.className = Array.from(newClasses).join(' ');
                 }
 
-                // Update previous state for next render
-                previousBoard[r][c] = currentVal;
-                previousPencilMarks[r][c] = new Set(currentPencilMarks); // Deep copy Set
-            }
-        }
+                // Roving tabindex & live ARIA state
+                const expectedTabIndex = (r === tabRow && c === tabCol) ? '0' : '-1';
+                if (cellElement.getAttribute('tabindex') !== expectedTabIndex) {
+                    cellElement.setAttribute('tabindex', expectedTabIndex);
+                }
+                cellElement.setAttribute('aria-selected', String(isSelected));
+                if (originalVal !== 0) {
+                    cellElement.setAttribute('aria-readonly', 'true');
+                } else {
+                    cellElement.removeAttribute('aria-readonly');
+                }
+                if (hasConflict || hasError) {
+                    cellElement.setAttribute('aria-invalid', 'true');
+                } else {
+                    cellElement.removeAttribute('aria-invalid');
+                }
 
-        // Handle highlights based on selection
-        document.querySelectorAll('.row-label').forEach(lbl => {
-            lbl.classList.toggle('active-coord', parseInt(lbl.dataset.row) === boardState.selectedRow);
-        });
-        document.querySelectorAll('.col-label').forEach(lbl => {
-            lbl.classList.toggle('active-coord', parseInt(lbl.dataset.col) === boardState.selectedCol);
-        });
+                let ariaLabel = `Row ${ROW_LABELS[r]} Column ${c + 1}`;
+                if (originalVal !== 0) {
+                    ariaLabel += `, given ${originalVal}`;
+                } else if (currentVal !== 0) {
+                    ariaLabel += `, entered ${currentVal}`;
+                } else if (sortedMarks.length > 0) {
+                    ariaLabel += `, candidates ${sortedMarks.join(', ')}`;
+                } else {
+                    ariaLabel += ', empty';
+                }
+                if (hasConflict) ariaLabel += ', conflict';
+                if (hasError) ariaLabel += ', incorrect';
 
-        if (selectedCell) {
-            const num = board[boardState.selectedRow][boardState.selectedCol] || originalBoard[boardState.selectedRow][boardState.selectedCol];
-            updateHighlights(num);
-        } else {
-            // If no cell is selected, ensure no cells are highlighted
-            document.querySelectorAll('.cell').forEach(c => c.classList.remove('highlighted'));
-        }
-    }
-
-    function updateHighlights(number) {
-        document.querySelectorAll('.cell').forEach(c => c.classList.remove('highlighted'));
-
-        if (number && number !== 0) {
-            for (let r = 0; r < GRID_SIZE; r++) {
-                for (let c = 0; c < GRID_SIZE; c++) {
-                    const currentNum = board[r][c] || originalBoard[r][c];
-                    if (currentNum === number) {
-                        boardElement.querySelector(`[data-row='${r}'][data-col='${c}']`).classList.add('highlighted');
-                    }
+                if (previousAriaLabel[r][c] !== ariaLabel) {
+                    cellElement.setAttribute('aria-label', ariaLabel);
+                    previousAriaLabel[r][c] = ariaLabel;
                 }
             }
         }
+
+        // Highlight active coordinate labels
+        rowLabelElements.forEach(lbl => {
+            lbl.classList.toggle('active-coord', parseInt(lbl.dataset.row, 10) === selectedRow);
+        });
+        colLabelElements.forEach(lbl => {
+            lbl.classList.toggle('active-coord', parseInt(lbl.dataset.col, 10) === selectedCol);
+        });
     }
 
-    function selectCell(cell, r, c) {
-        if (!isGameActive()) return;
+    function selectCell(cell, shouldFocus = false) {
+        if (!isGameActive() || isLoading) return;
         selectedCell = cell;
         drawBoard();
+        if (shouldFocus && cell && document.activeElement !== cell) {
+            cell.focus({ preventScroll: true });
+        }
+    }
+
+    function setPencilMode(enabled, silent = false) {
+        pencilMode = Boolean(enabled);
+        pencilIcon.classList.toggle('active-icon', pencilMode);
+        penIcon.classList.toggle('active-icon', !pencilMode);
+        pencilIcon.setAttribute('aria-pressed', String(pencilMode));
+        penIcon.setAttribute('aria-pressed', String(!pencilMode));
+        if (!silent) {
+            setStatusMessage(pencilMode ? 'Pencil mode' : 'Pen mode', 'info');
+        }
     }
 
     async function newGame(difficulty) {
-        currentDifficulty = difficulty;
-        difficultyModal.style.display = 'none';
-        setLoading(true); // Set loading state
+        const hadActiveGame = isGameActive();
+        const wasSolved = isSolved;
+        clearDifficultyError();
+        closeModal(difficultyModal);
+        pauseTimer();
+        setLoading(true);
         setStatusMessage(`Generating ${difficulty} puzzle...`, 'info');
-        selectedCell = null;
-        updateHighlights(null);
-        errorCells = []; // Clear errors on new game
-        conflictCells = []; // Clear conflicts on new game
+
+        const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
         try {
-            const response = await fetch(`${BASE_URL}/api/new-game?difficulty=${difficulty}`);
+            const response = await fetch(`/api/new-game?difficulty=${encodeURIComponent(difficulty)}`, { signal });
             if (!response.ok) {
                 throw new Error(`HTTP error! status: ${response.status}`);
             }
             const data = await response.json();
 
+            currentDifficulty = difficulty;
             board = data.board;
             originalBoard = data.original_board;
             solution = data.solution;
+            selectedCell = null;
+            errorCells = [];
+            conflictCells = [];
+            isSolved = false;
+            hintsLoaded = false;
             initPencilMarks();
             initManualRemovals();
             resetHistory();
+            setPencilMode(false, true);
 
             drawBoard();
-
             saveState();
+            startTimer(0);
             setStatusMessage('New game started.', 'info');
-            startTimer();
-            pencilMode = false;
-            penIcon.classList.add('active-icon');
-            pencilIcon.classList.remove('active-icon');
         } catch (error) {
             console.error('Error starting new game:', error);
-            setStatusMessage(`Failed to start new game: ${error.message}`, 'error');
+            const reason = error && error.name === 'TimeoutError'
+                ? 'Request timed out. Please try again.'
+                : (error.message || 'Unknown error');
+            const message = `Failed to start new game: ${reason}`;
+            if (hadActiveGame && !wasSolved) {
+                resumeTimer();
+            }
+            if (!isGameActive()) {
+                showDifficultyError(message);
+                setStatusMessage('');
+                openModal(difficultyModal);
+            } else {
+                setStatusMessage(message, 'error');
+            }
         } finally {
-            setLoading(false); // Clear loading state
+            cleanup();
+            setLoading(false);
         }
     }
 
+    function hasBoardProgress() {
+        if (!isGameActive()) return false;
+        if (historyPointer > 0) return true;
+        for (let r = 0; r < GRID_SIZE; r++) {
+            for (let c = 0; c < GRID_SIZE; c++) {
+                if (board[r][c] !== originalBoard[r][c] || pencilMarks[r][c].size > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     function restartGame() {
-        if (!isGameActive()) return;
+        if (!isGameActive() || isLoading) return;
+        if (!isSolved && hasBoardProgress()) {
+            if (!window.confirm('Restart the current puzzle? Your current progress will be cleared.')) {
+                return;
+            }
+        }
         board = originalBoard.map(row => [...row]);
         initPencilMarks();
         initManualRemovals();
         resetHistory();
         selectedCell = null;
-        updateHighlights(null);
-        errorCells = []; // Clear errors on restart
-        conflictCells = []; // Clear conflicts on restart
+        errorCells = [];
+        conflictCells = [];
+        isSolved = false;
+        hintsLoaded = false;
+        setPencilMode(false, true);
         drawBoard();
-        saveState(); // Save state after restart
+        saveState();
+        startTimer(0);
         setStatusMessage('Game restarted.', 'info');
-        startTimer();
     }
 
-    function togglePencilMode() {
-        pencilMode = !pencilMode;
-        if (pencilMode) {
-            pencilIcon.classList.add('active-icon');
-            penIcon.classList.remove('active-icon');
-            setStatusMessage('Pencil mode', 'info');
-        } else {
-            penIcon.classList.add('active-icon');
-            pencilIcon.classList.remove('active-icon');
-            setStatusMessage('Pen mode', 'info');
-        }
-    }
-
-    // New: Helper for pencil mark toggling
     function togglePencilMark(r, c, value) {
         if (pencilMarks[r][c].has(value)) {
             pencilMarks[r][c].delete(value);
-            manualRemovals[r][c].add(value);
+            if (hintsLoaded) {
+                manualRemovals[r][c].add(value);
+            } else if (pencilMarks[r][c].size === 0) {
+                manualRemovals[r][c].clear();
+            }
         } else {
             pencilMarks[r][c].add(value);
             manualRemovals[r][c].delete(value);
         }
-        board[r][c] = 0; // Clear main value if pencil marking
     }
 
     async function getHints() {
-        if (!isGameActive()) return;
-        setLoading(true); // Set loading state
+        if (!isGameActive() || isSolved || isLoading) return;
+        setLoading(true);
         const removalsAsArrays = manualRemovals.map(row => row.map(s => Array.from(s)));
+        const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
         try {
-            const response = await fetch(`${BASE_URL}/api/get-hints`, {
+            const response = await fetch('/api/get-hints', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({ board: board, manual_removals: removalsAsArrays }),
+                signal,
             });
 
             if (!response.ok) {
@@ -538,11 +878,11 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const data = await response.json();
-
             if (!data || !data.hints || !Array.isArray(data.hints)) {
                 throw new Error('Invalid hints data received from server.');
             }
 
+            let hasDeadEndCell = false;
             for (let r = 0; r < GRID_SIZE; r++) {
                 if (!Array.isArray(data.hints[r])) {
                     console.error(`hints[${r}] is not an array:`, data.hints[r]);
@@ -555,25 +895,35 @@ document.addEventListener('DOMContentLoaded', () => {
                             continue;
                         }
                         pencilMarks[r][c] = new Set(data.hints[r][c]);
+                        if (pencilMarks[r][c].size === 0) {
+                            hasDeadEndCell = true;
+                        }
                     }
                 }
             }
+
+            hintsLoaded = true;
             drawBoard();
-            // Update current history frame in-place so recalculating hints does not consume undo slots
-            if (historyPointer >= 0 && history[historyPointer]) {
-                history[historyPointer] = cloneState();
+            saveState({ isHintOnly: true });
+            if (hasDeadEndCell || conflictCells.length > 0) {
+                setStatusMessage('Hints loaded (some cells have no valid candidates — check your entries).', 'info');
+            } else {
+                setStatusMessage('Hints loaded.', 'info');
             }
-            setStatusMessage('Hints loaded.', 'info');
         } catch (error) {
             console.error('Error getting hints:', error);
-            setStatusMessage(`Failed to get hints: ${error.message}`, 'error');
+            const reason = error && error.name === 'TimeoutError'
+                ? 'Request timed out. Please try again.'
+                : (error.message || 'Unknown error');
+            setStatusMessage(`Failed to get hints: ${reason}`, 'error');
         } finally {
-            setLoading(false); // Clear loading state
+            cleanup();
+            setLoading(false);
         }
     }
 
-    function checkSolution() {
-        if (!isGameActive()) return;
+    function checkSolution(isAutoCheck = false) {
+        if (!isGameActive() || isSolved) return;
         let isCorrect = true;
         for (let r = 0; r < GRID_SIZE; r++) {
             for (let c = 0; c < GRID_SIZE; c++) {
@@ -586,32 +936,38 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (isCorrect) {
-            setStatusMessage('Congratulations! You solved it!', 'success');
-            stopTimer();
+            isSolved = true;
+            pauseTimer();
             errorCells = [];
-            conflictCells = []; // Clear conflicts on solved
+            conflictCells = [];
+            safeStorageRemove(SAVED_GAME_KEY);
             drawBoard();
-            solvedModal.style.display = 'block';
+            updateControlsDisabledState();
+            const label = currentDifficulty.charAt(0).toUpperCase() + currentDifficulty.slice(1);
+            solvedSummaryElement.textContent = `You solved the ${label} puzzle in ${timerDisplay.textContent}!`;
+            setStatusMessage('Congratulations! You solved it!', 'success');
+            openModal(solvedModal);
+        } else if (isAutoCheck && !errorCheckMode) {
+            setStatusMessage('Board is complete, but not solved yet. Review your entries or press Check.', 'info');
         } else {
-            checkErrors();
+            updateErrors();
+            drawBoard();
             if (errorCells.length > 0) {
-                setStatusMessage('There are some mistakes. Incorrect cells are highlighted.', 'error');
+                setStatusMessage(
+                    `Found ${errorCells.length} mistake${errorCells.length === 1 ? '' : 's'}. Incorrect cells are highlighted.`,
+                    'error'
+                );
             } else {
-                setStatusMessage('There are some mistakes.', 'error');
+                setStatusMessage('No mistakes so far! Keep going.', 'info');
             }
         }
     }
 
     function handleKeyPress(e) {
-        if (!selectedCell) return;
-        const r = parseInt(selectedCell.dataset.row);
-        const c = parseInt(selectedCell.dataset.col);
-        if (originalBoard[r][c] !== 0) return;
-        errorCells = [];
-        conflictCells = []; // Clear conflicts on key press
+        if (!selectedCell || !isGameActive() || isSolved) return;
         if (e.key >= '1' && e.key <= '9') {
-            handleCellInput(parseInt(e.key));
-        } else if (e.key === 'Backspace' || e.key === 'Delete') {
+            handleCellInput(parseInt(e.key, 10));
+        } else if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') {
             handleCellInput(0, true);
         }
     }
@@ -620,52 +976,55 @@ document.addEventListener('DOMContentLoaded', () => {
         for (let r = 0; r < GRID_SIZE; r++) {
             for (let c = 0; c < GRID_SIZE; c++) {
                 if (originalBoard[r][c] === 0 && board[r][c] === 0) {
-                    return false; // Found an empty user-fillable cell
+                    return false;
                 }
             }
         }
-        return true; // All user-fillable cells have a number
+        return true;
     }
 
     function handleCellInput(value, isBackspace = false) {
-        if (!selectedCell || !isGameActive()) return;
-        const r = parseInt(selectedCell.dataset.row);
-        const c = parseInt(selectedCell.dataset.col);
+        if (!selectedCell || !isGameActive() || isSolved || isLoading) return;
+        const r = parseInt(selectedCell.dataset.row, 10);
+        const c = parseInt(selectedCell.dataset.col, 10);
         if (originalBoard[r][c] !== 0) return;
-        errorCells = []; // Clear solution-check errors on user edit
+
+        // Do not silently erase a committed Pen digit when entering a pencil mark
+        if (!isBackspace && pencilMode && board[r][c] !== 0) {
+            return;
+        }
+
+        if (errorCells.length > 0 || statusElement.classList.contains('error')) {
+            setStatusMessage('');
+        }
+        errorCells = [];
 
         if (isBackspace) {
             board[r][c] = 0;
             pencilMarks[r][c].clear();
             manualRemovals[r][c].clear();
+        } else if (pencilMode) {
+            togglePencilMark(r, c, value);
         } else {
-            if (pencilMode) {
-                togglePencilMark(r, c, value); // Use helper
-            } else {
-                board[r][c] = value;
-                pencilMarks[r][c].clear();
-            }
+            board[r][c] = value;
+            pencilMarks[r][c].clear();
+            manualRemovals[r][c].clear();
         }
 
         if (autoUpdatePencilEntries && board[r][c] !== 0) {
             updatePencilMarks(r, c, board[r][c]);
         }
 
-        // Re-evaluate real-time rule conflicts if Error Check Mode is enabled
         updateConflicts();
-
         drawBoard();
-        updateHighlights(board[r][c]);
         saveState();
 
-        // Automatic solution check if board is complete
         if (isBoardComplete()) {
-            checkSolution();
+            checkSolution(true);
         }
     }
 
     function updatePencilMarks(row, col, value) {
-        // Remove the entered number from pencil marks in the same row, column, and block
         for (let i = 0; i < GRID_SIZE; i++) {
             pencilMarks[row][i].delete(value);
             pencilMarks[i][col].delete(value);
@@ -680,86 +1039,135 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function showHelp() {
-        helpModal.style.display = 'block';
+        openModal(helpModal);
     }
 
     function hideHelp() {
-        helpModal.style.display = 'none';
+        closeModal(helpModal);
     }
 
     function applyState(state) {
         board = state.board.map(row => [...row]);
         pencilMarks = state.pencilMarks.map(row => row.map(set => new Set(set)));
         manualRemovals = state.manualRemovals.map(row => row.map(set => new Set(set)));
-        errorCells = []; // Clear errors on undo/redo
-        updateConflicts(); // Re-evaluate rule conflicts on undo/redo
+        hintsLoaded = Boolean(state.hintsLoaded);
+        if (errorCells.length > 0 || statusElement.classList.contains('error')) {
+            setStatusMessage('');
+        }
+        errorCells = [];
+        updateConflicts();
         drawBoard();
+        persistActiveGame();
     }
 
     function undo() {
+        if (isSolved || isLoading) return;
         if (historyPointer > 0) {
             historyPointer--;
             applyState(history[historyPointer]);
-            updateUndoRedoButtons();
+            updateControlsDisabledState();
         }
     }
 
     function redo() {
+        if (isSolved || isLoading) return;
         if (historyPointer < history.length - 1) {
             historyPointer++;
             applyState(history[historyPointer]);
-            updateUndoRedoButtons();
+            updateControlsDisabledState();
         }
     }
 
-    function updateUndoRedoButtons() {
-        const undoButton = document.getElementById('undo-button');
-        const redoButton = document.getElementById('redo-button');
+    // Sync theme icon with inline no-FOUC body class and restore settings
+    syncThemeToggleUI();
 
-        if (undoButton) {
-            undoButton.disabled = historyPointer <= 0 || isLoading; // Disable if loading
-        }
-        if (redoButton) {
-            redoButton.disabled = historyPointer >= history.length - 1 || isLoading; // Disable if loading
-        }
+    const savedErrorCheckMode = safeStorageGet('errorCheckMode');
+    if (savedErrorCheckMode !== null) {
+        errorCheckMode = savedErrorCheckMode === 'true';
     }
+    errorCheckModeToggle.checked = errorCheckMode;
 
-    const solvedModalCloseBtn = solvedModal.querySelector('.close-button');
+    const savedAutoUpdatePencil = safeStorageGet('autoUpdatePencilEntries');
+    if (savedAutoUpdatePencil !== null) {
+        autoUpdatePencilEntries = savedAutoUpdatePencil === 'true';
+    }
+    autoUpdatePencilToggle.checked = autoUpdatePencilEntries;
 
     // Event Listeners
-    const savedTheme = localStorage.getItem('theme');
-    if (savedTheme === 'dark') {
-        document.body.classList.add('dark-mode');
-        themeToggle.textContent = 'dark_mode';
-    } else {
-        document.body.classList.remove('dark-mode');
-        themeToggle.textContent = 'light_mode';
-    }
     themeToggle.addEventListener('click', toggleTheme);
 
-    boardElement.querySelectorAll('.cell').forEach(cell => {
-        const r = parseInt(cell.dataset.row);
-        const c = parseInt(cell.dataset.col);
-        cell.addEventListener('click', () => selectCell(cell, r, c));
+    for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+            const cell = cellElements[r][c];
+            cell.addEventListener('click', () => selectCell(cell, true));
+            cell.addEventListener('focus', () => {
+                if (isGameActive() && !isLoading && selectedCell !== cell) {
+                    selectCell(cell, false);
+                }
+            });
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            pauseTimer();
+            persistActiveGame();
+        } else {
+            resumeTimer();
+        }
     });
 
-    document.addEventListener('keydown', (e) => {
-        if (isLoading) return; // Prevent input when loading
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) {
-            return;
-        }
+    window.addEventListener('pagehide', persistActiveGame);
 
+    document.addEventListener('keydown', (e) => {
+        // Escape works even while loading (for closing non-blocking modals) and deselects cells when no modal is open
         if (e.key === 'Escape') {
-            helpModal.style.display = 'none';
-            settingsModal.style.display = 'none';
-            solvedModal.style.display = 'none';
-            if (isGameActive()) {
-                difficultyModal.style.display = 'none';
+            const openModalEl = getOpenModal();
+            if (openModalEl) {
+                if (openModalEl === difficultyModal) {
+                    if (!isLoading && isGameActive()) {
+                        closeModal(difficultyModal);
+                    }
+                } else {
+                    closeModal(openModalEl);
+                }
+                return;
+            }
+            if (!isLoading && selectedCell) {
+                selectedCell = null;
+                drawBoard();
             }
             return;
         }
 
-        // Handle Ctrl/Cmd+Z and Ctrl/Cmd+Y without hijacking other browser shortcuts like Ctrl+R
+        // Trap Tab / Shift+Tab inside the active modal dialog
+        const activeModal = getOpenModal();
+        if (activeModal) {
+            if (e.key === 'Tab') {
+                const focusables = getModalFocusableElements(activeModal);
+                if (focusables.length === 0) {
+                    e.preventDefault();
+                    return;
+                }
+                const first = focusables[0];
+                const last = focusables[focusables.length - 1];
+                if (e.shiftKey && (document.activeElement === first || !activeModal.contains(document.activeElement))) {
+                    e.preventDefault();
+                    last.focus();
+                } else if (!e.shiftKey && (document.activeElement === last || !activeModal.contains(document.activeElement))) {
+                    e.preventDefault();
+                    first.focus();
+                }
+            }
+            return;
+        }
+
+        if (isLoading) return;
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) {
+            return;
+        }
+
+        // Handle Ctrl/Cmd+Z and Ctrl/Cmd+Y without hijacking browser shortcuts like Ctrl+R
         if (e.ctrlKey || e.metaKey || e.altKey) {
             if ((e.ctrlKey || e.metaKey) && !e.altKey) {
                 const key = e.key.toLowerCase();
@@ -779,83 +1187,104 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Arrow Key Grid Navigation
-        let r = selectedCell ? parseInt(selectedCell.dataset.row) : 0;
-        let c = selectedCell ? parseInt(selectedCell.dataset.col) : 0;
-        let moved = false;
+        if (isGameActive()) {
+            let r = selectedCell ? parseInt(selectedCell.dataset.row, 10) : 0;
+            let c = selectedCell ? parseInt(selectedCell.dataset.col, 10) : 0;
+            let moved = false;
 
-        switch (e.key) {
-            case 'ArrowUp':
-                r = selectedCell ? Math.max(0, r - 1) : 0;
-                moved = true;
-                break;
-            case 'ArrowDown':
-                r = selectedCell ? Math.min(GRID_SIZE - 1, r + 1) : 0;
-                moved = true;
-                break;
-            case 'ArrowLeft':
-                c = selectedCell ? Math.max(0, c - 1) : 0;
-                moved = true;
-                break;
-            case 'ArrowRight':
-                c = selectedCell ? Math.min(GRID_SIZE - 1, c + 1) : 0;
-                moved = true;
-                break;
-        }
-
-        if (moved) {
-            e.preventDefault(); // Prevent browser scrolling
-            const targetCell = boardElement.querySelector(`[data-row='${r}'][data-col='${c}']`);
-            if (targetCell) {
-                selectCell(targetCell, r, c);
+            switch (e.key) {
+                case 'ArrowUp':
+                    r = selectedCell ? Math.max(0, r - 1) : 0;
+                    moved = true;
+                    break;
+                case 'ArrowDown':
+                    r = selectedCell ? Math.min(GRID_SIZE - 1, r + 1) : 0;
+                    moved = true;
+                    break;
+                case 'ArrowLeft':
+                    c = selectedCell ? Math.max(0, c - 1) : 0;
+                    moved = true;
+                    break;
+                case 'ArrowRight':
+                    c = selectedCell ? Math.min(GRID_SIZE - 1, c + 1) : 0;
+                    moved = true;
+                    break;
             }
-            return;
+
+            if (moved) {
+                e.preventDefault();
+                selectCell(cellElements[r][c], true);
+                return;
+            }
         }
 
         switch (e.key.toLowerCase()) {
-            case 'n': difficultyModal.style.display = 'block'; break;
-            case 'r': restartGame(); break;
-            case 'p': togglePencilMode(); break;
-            case 'h': getHints(); break;
-            case 'c': checkSolution(); break;
-            case 'i': showHelp(); break;
-            case 'y': redo(); break;
-            case 'z': undo(); break;
-            default: handleKeyPress(e); break;
+            case 'n':
+                clearDifficultyError();
+                openModal(difficultyModal);
+                break;
+            case 'r':
+                restartGame();
+                break;
+            case 'p':
+                if (isGameActive() && !isSolved) setPencilMode(!pencilMode);
+                break;
+            case 'h':
+                getHints();
+                break;
+            case 'c':
+                checkSolution(false);
+                break;
+            case 'i':
+                showHelp();
+                break;
+            case 'y':
+                redo();
+                break;
+            case 'z':
+                if (e.shiftKey) {
+                    redo();
+                } else {
+                    undo();
+                }
+                break;
+            default:
+                handleKeyPress(e);
+                break;
         }
     });
 
-    numberPalette.querySelectorAll('.palette-number').forEach(button => {
+    paletteNumberButtons.forEach(button => {
         button.addEventListener('click', (e) => {
             e.preventDefault();
-            if (!selectedCell || isLoading) return; // Prevent input when loading
-            const numEntered = parseInt(button.textContent);
+            if (!selectedCell || isLoading || isSolved) return;
+            const numEntered = parseInt(button.textContent, 10);
             handleCellInput(numEntered);
         });
     });
 
     pencilIcon.addEventListener('click', (e) => {
         e.preventDefault();
-        if (isLoading) return; // Prevent input when loading
-        togglePencilMode();
+        if (isLoading || isSolved || !isGameActive()) return;
+        setPencilMode(true);
     });
 
     penIcon.addEventListener('click', (e) => {
         e.preventDefault();
-        if (isLoading) return; // Prevent input when loading
-        if (pencilMode) {
-            togglePencilMode();
-        }
+        if (isLoading || isSolved || !isGameActive()) return;
+        setPencilMode(false);
     });
 
     backspaceIcon.addEventListener('click', (e) => {
         e.preventDefault();
-        if (!selectedCell || isLoading) return; // Prevent input when loading
+        if (!selectedCell || isLoading || isSolved) return;
         handleCellInput(0, true);
     });
 
     newGameBtn.addEventListener('click', () => {
-        if (isLoading) return; // Prevent multiple clicks
-        difficultyModal.style.display = 'block';
+        if (isLoading) return;
+        clearDifficultyError();
+        openModal(difficultyModal);
     });
 
     saveGameBtn.addEventListener('click', (e) => {
@@ -867,46 +1296,56 @@ document.addEventListener('DOMContentLoaded', () => {
     mediumDifficultyBtn.addEventListener('click', () => { if (!isLoading) newGame('medium'); });
     hardDifficultyBtn.addEventListener('click', () => { if (!isLoading) newGame('hard'); });
 
+    difficultyModalCloseBtn.addEventListener('click', () => {
+        if (isGameActive() && !isLoading) {
+            closeModal(difficultyModal);
+        }
+    });
+
     restartBtn.addEventListener('click', () => { if (!isLoading) restartGame(); });
     hintBtn.addEventListener('click', () => { if (!isLoading) getHints(); });
-    checkSolutionBtn.addEventListener('click', () => { if (!isLoading) checkSolution(); });
-    helpBtn.addEventListener('click', showHelp);
-    closeModalBtn.addEventListener('click', hideHelp);
+    checkSolutionBtn.addEventListener('click', () => { if (!isLoading) checkSolution(false); });
+    helpBtn.addEventListener('click', () => { if (!isLoading) showHelp(); });
+    helpModalCloseBtn.addEventListener('click', hideHelp);
 
     solvedModalCloseBtn.addEventListener('click', () => {
-        solvedModal.style.display = 'none';
+        closeModal(solvedModal);
     });
 
     window.addEventListener('click', (event) => {
-        if (event.target == helpModal) {
+        if (event.target === helpModal) {
             hideHelp();
         }
-        if (event.target == solvedModal) {
-            solvedModal.style.display = 'none';
+        if (event.target === solvedModal) {
+            closeModal(solvedModal);
         }
-        if (event.target == settingsModal) {
-            settingsModal.style.display = 'none';
+        if (event.target === settingsModal) {
+            closeModal(settingsModal);
         }
-        if (event.target == difficultyModal && isGameActive()) {
-            difficultyModal.style.display = 'none';
+        if (event.target === difficultyModal && isGameActive() && !isLoading) {
+            closeModal(difficultyModal);
         }
     });
 
     newGameSolvedBtn.addEventListener('click', () => {
-        solvedModal.style.display = 'none';
-        if (!isLoading) difficultyModal.style.display = 'block'; // Only show if not loading
+        closeModal(solvedModal);
+        if (!isLoading) {
+            clearDifficultyError();
+            openModal(difficultyModal);
+        }
     });
 
     settingsBtn.addEventListener('click', () => {
-        settingsModal.style.display = 'block';
+        if (!isLoading) openModal(settingsModal);
     });
 
     settingsModalCloseBtn.addEventListener('click', () => {
-        settingsModal.style.display = 'none';
+        closeModal(settingsModal);
     });
 
     errorCheckModeToggle.addEventListener('change', () => {
         errorCheckMode = errorCheckModeToggle.checked;
+        safeStorageSet('errorCheckMode', String(errorCheckMode));
         updateConflicts();
         if (isGameActive()) {
             drawBoard();
@@ -915,22 +1354,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
     autoUpdatePencilToggle.addEventListener('change', () => {
         autoUpdatePencilEntries = autoUpdatePencilToggle.checked;
+        safeStorageSet('autoUpdatePencilEntries', String(autoUpdatePencilEntries));
     });
 
-    const undoButton = document.getElementById('undo-button');
     if (undoButton) {
         undoButton.addEventListener('click', undo);
     }
 
-    const redoButton = document.getElementById('redo-button');
     if (redoButton) {
         redoButton.addEventListener('click', redo);
     }
 
-    // Initial state
-    difficultyModal.style.display = 'block';
-    penIcon.classList.add('active-icon');
-    pencilIcon.classList.remove('active-icon');
-    updateUndoRedoButtons();
-    setLoading(false); // Ensure initial state is not loading
+    // Initial state: resume unfinished game from localStorage if present, else open Difficulty modal
+    setPencilMode(false, true);
+    const restored = restoreSavedGame();
+    if (!restored) {
+        updateControlsDisabledState();
+        openModal(difficultyModal);
+    }
+    setLoading(false);
 });
