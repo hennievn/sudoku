@@ -78,6 +78,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const settingsModalCloseBtn = settingsModal.querySelector('.close-button');
     const errorCheckModeToggle = document.getElementById('error-check-mode-toggle');
     const autoUpdatePencilToggle = document.getElementById('auto-update-pencil-toggle');
+    const lhModeBtn = document.getElementById('lh-mode-btn');
+    const rhModeBtn = document.getElementById('rh-mode-btn');
     const timerDisplay = document.getElementById('timer');
     const undoButton = document.getElementById('undo-button');
     const redoButton = document.getElementById('redo-button');
@@ -105,6 +107,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let hintsLoaded = false;
     let errorCheckMode = true;
     let autoUpdatePencilEntries = true;
+    let landscapeHandedness = 'right';
     let timerInterval = null;
     let accumulatedElapsedMs = 0;
     let timerStartedAt = null;
@@ -1078,6 +1081,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function setLandscapeHandedness(hand, persist = true) {
+        const normalized = hand === 'left' ? 'left' : 'right';
+        landscapeHandedness = normalized;
+        const isLeft = normalized === 'left';
+        document.body.classList.toggle('left-handed', isLeft);
+        if (lhModeBtn && rhModeBtn) {
+            lhModeBtn.classList.toggle('active-segment', isLeft);
+            rhModeBtn.classList.toggle('active-segment', !isLeft);
+            lhModeBtn.setAttribute('aria-pressed', String(isLeft));
+            rhModeBtn.setAttribute('aria-pressed', String(!isLeft));
+        }
+        if (persist) {
+            safeStorageSet('landscapeHandedness', normalized);
+        }
+    }
+
     // Sync theme icon with inline no-FOUC body class and restore settings
     syncThemeToggleUI();
 
@@ -1092,6 +1111,9 @@ document.addEventListener('DOMContentLoaded', () => {
         autoUpdatePencilEntries = savedAutoUpdatePencil === 'true';
     }
     autoUpdatePencilToggle.checked = autoUpdatePencilEntries;
+
+    const savedHandedness = safeStorageGet('landscapeHandedness');
+    setLandscapeHandedness(savedHandedness === 'left' ? 'left' : 'right', false);
 
     // Event Listeners
     themeToggle.addEventListener('click', toggleTheme);
@@ -1356,6 +1378,14 @@ document.addEventListener('DOMContentLoaded', () => {
         autoUpdatePencilEntries = autoUpdatePencilToggle.checked;
         safeStorageSet('autoUpdatePencilEntries', String(autoUpdatePencilEntries));
     });
+
+    if (lhModeBtn) {
+        lhModeBtn.addEventListener('click', () => setLandscapeHandedness('left'));
+    }
+
+    if (rhModeBtn) {
+        rhModeBtn.addEventListener('click', () => setLandscapeHandedness('right'));
+    }
 
     if (undoButton) {
         undoButton.addEventListener('click', undo);

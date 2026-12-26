@@ -4,7 +4,7 @@ A fast, accessible Sudoku web application designed to run locally or on a public
 
 The backend uses `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for puzzle generation and candidate hints alongside a pure-Python singles grader and MRV backtracking fallback, paired with a responsive, WCAG-checked Vanilla JS and CSS frontend.
 
-* **Layouts & Coordinates**: Responsive Portrait (`6×3` keypad) and Landscape (`2-column` with `3×6` or compact `6×3` keypad) layouts with `A–J` row and `1–9` column grid coordinates.
+* **Layouts & Coordinates**: Responsive Portrait (`6×3` keypad) and Landscape (`2-column` with `3×6` or compact `6×3` keypad, plus configurable Left-Handed `LH` / Right-Handed `RH` keypad placement in Settings) layouts with `A–J` row and `1–9` column grid coordinates.
 * **Auto-Save & Controls**: Automatically resumes unfinished puzzles across reloads via `localStorage`, with visibility-aware timing, live rule-conflict highlighting, 100-step undo/redo with coalesced hint updates, and peer-legal export to [SudokuWiki.org](https://www.sudokuwiki.org/).
 * **Keyboard & Accessibility**: Full roving-tabindex grid focus, Arrow-key navigation, dynamic cell ARIA labels, modal focus trapping, and light/dark themes with OS theme detection.
 
