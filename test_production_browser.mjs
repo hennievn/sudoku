@@ -112,6 +112,13 @@ class CDPClient {
         this.listeners.get(method).push(fn);
     }
 
+    off(method, fn) {
+        const handlers = this.listeners.get(method);
+        if (!handlers) return;
+        const idx = handlers.indexOf(fn);
+        if (idx !== -1) handlers.splice(idx, 1);
+    }
+
     send(method, params = {}, sessionId = null, timeoutMs = this.defaultTimeoutMs) {
         return new Promise((resolve, reject) => {
             const id = this.nextId++;
@@ -127,6 +134,11 @@ class CDPClient {
     }
 
     close() {
+        for (const [, entry] of this.pending) {
+            clearTimeout(entry.timer);
+            entry.reject(new Error(`CDP client closed while waiting for ${entry.method}`));
+        }
+        this.pending.clear();
         if (this.ws && this.ws.readyState <= 1) {
             this.ws.close();
         }
@@ -151,6 +163,7 @@ async function launchChrome(chromeBin, tmpDir, timeoutMs) {
     const wsUrl = await new Promise((resolve, reject) => {
         let stderrBuf = '';
         const timer = setTimeout(() => {
+            try { proc.kill('SIGKILL'); } catch {}
             reject(new Error(`Chrome DevTools did not start in time. stderr:\n${stderrBuf}`));
         }, timeoutMs);
 
@@ -260,18 +273,26 @@ async function runBrowserTests({ url, timeoutMs }) {
             throw new Error(`Timed out waiting for: ${label}`);
         }
 
+        function waitForLoadEvent(label = 'Page.loadEventFired') {
+            return new Promise((resolve, reject) => {
+                const handler = (_, sid) => {
+                    if (sid !== sessionId) return;
+                    clearTimeout(timer);
+                    cdp.off('Page.loadEventFired', handler);
+                    resolve();
+                };
+                const timer = setTimeout(() => {
+                    cdp.off('Page.loadEventFired', handler);
+                    reject(new Error(`Timed out waiting for ${label}`));
+                }, timeoutMs);
+                cdp.on('Page.loadEventFired', handler);
+            });
+        }
+
         // 1. Fresh load & Difficulty Modal
-        let loadPromise = new Promise((resolve) => {
-            const handler = (_, sid) => {
-                if (sid === sessionId) resolve();
-            };
-            cdp.on('Page.loadEventFired', handler);
-        });
+        const loadPromise = waitForLoadEvent('initial Page.loadEventFired');
         await sendPage('Page.navigate', { url });
-        await Promise.race([
-            loadPromise,
-            sleep(timeoutMs).then(() => { throw new Error('Timed out waiting for Page.loadEventFired'); }),
-        ]);
+        await loadPromise;
 
         await waitFor(
             `getComputedStyle(document.getElementById('difficulty-modal')).display === 'flex'`,
@@ -343,6 +364,13 @@ async function runBrowserTests({ url, timeoutMs }) {
             `LH landscape expected sidebar left of board: sidebar.right=${lhCheck.sidebarRight}, board.left=${lhCheck.boardLeft}`
         );
 
+        // Close Settings modal before running portrait & compact viewport geometry checks
+        await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await waitFor(
+            `getComputedStyle(document.getElementById('settings-modal')).display === 'none'`,
+            'settings modal closed via Escape'
+        );
+
         // Portrait viewport check while LH mode is active
         await sendPage('Emulation.setDeviceMetricsOverride', {
             width: 390,
@@ -405,7 +433,7 @@ async function runBrowserTests({ url, timeoutMs }) {
             `Tablet portrait vertical overflow: palette.bottom=${tabletPortraitRects.paletteBottom}, innerH=${tabletPortraitRects.innerH}`
         );
 
-        // Restore desktop landscape & close Settings with Escape
+        // Restore desktop landscape viewport
         await sendPage('Emulation.setDeviceMetricsOverride', {
             width: 1280,
             height: 800,
@@ -413,11 +441,6 @@ async function runBrowserTests({ url, timeoutMs }) {
             mobile: false,
         });
         await sleep(100);
-        await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-        await waitFor(
-            `getComputedStyle(document.getElementById('settings-modal')).display === 'none'`,
-            'settings modal closed via Escape'
-        );
         console.log(`PASS [Browser] Responsive geometry: Tall Landscape RH -> LH swap, Phone Portrait, & Tablet Portrait (board=${tabletPortraitRects.boardWidth}px)`);
 
         // 3. Theme toggle, Auto-fill Pencil Marks (H), Pen Input, Undo, Redo, Clear
@@ -588,17 +611,9 @@ async function runBrowserTests({ url, timeoutMs }) {
         })()`);
         assert(resumeMove, 'Active game was not persisted to localStorage');
 
-        const reloadPromise = new Promise((resolve) => {
-            const handler = (_, sid) => {
-                if (sid === sessionId) resolve();
-            };
-            cdp.on('Page.loadEventFired', handler);
-        });
+        const reloadPromise = waitForLoadEvent('reload Page.loadEventFired');
         await sendPage('Page.reload', { ignoreCache: false });
-        await Promise.race([
-            reloadPromise,
-            sleep(timeoutMs).then(() => { throw new Error('Timed out waiting for reload Page.loadEventFired'); }),
-        ]);
+        await reloadPromise;
 
         await waitFor(
             `document.querySelectorAll('#sudoku-board .cell.original').length >= 35`,

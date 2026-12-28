@@ -274,8 +274,13 @@ h1 {
 }
 
 #next-hint-btn .material-symbols-outlined {
+    display: inline-block;
+    width: 1.15rem;
+    height: 1.15rem;
     font-size: 1.15rem;
     line-height: 1;
+    overflow: hidden;
+    flex-shrink: 0;
 }
 
 #timer {
@@ -296,6 +301,10 @@ h1 {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
+}
+
+#main-content:has(#hint-panel:not([hidden])) #board-wrapper {
+    width: min(100%, clamp(250px, calc(100dvh - 445px), 500px));
 }
 
 .coord-corner {
@@ -513,6 +522,24 @@ h1 {
     box-shadow: inset 0 0 0 2px var(--error-cell-border-color);
 }
 
+.cell.conflict.hint-pattern,
+.cell.error.hint-pattern {
+    box-shadow: inset 0 0 0 2.5px var(--hint-pattern-border);
+}
+
+.cell.conflict.hint-pivot,
+.cell.error.hint-pivot {
+    box-shadow: inset 0 0 0 2.5px var(--hint-pivot-border);
+}
+
+.cell.conflict.hint-target {
+    box-shadow: inset 0 0 0 3px var(--hint-target-border), inset 0 0 0 5px var(--conflict-cell-border-color);
+}
+
+.cell.error.hint-target {
+    box-shadow: inset 0 0 0 3px var(--hint-target-border), inset 0 0 0 5px var(--error-cell-border-color);
+}
+
 .cell.selected {
     background-color: var(--selected-cell-bg-color);
     box-shadow: inset 0 0 0 2px var(--selected-cell-border-color);
@@ -542,7 +569,7 @@ h1 {
     color: var(--selected-num-color);
 }
 
-.cell.selected .pencil-mark {
+.cell.selected .pencil-mark:not(.hint-keep):not(.hint-eliminate) {
     color: var(--selected-pencil-color);
 }
 
@@ -577,6 +604,14 @@ h1 {
 .cell.selected.error {
     background-color: var(--selected-error-bg);
     box-shadow: inset 0 0 0 3px var(--selected-error-border);
+}
+
+.cell.selected.conflict.hint-target {
+    box-shadow: inset 0 0 0 3px var(--hint-target-border), inset 0 0 0 5px var(--selected-conflict-border);
+}
+
+.cell.selected.error.hint-target {
+    box-shadow: inset 0 0 0 3px var(--hint-target-border), inset 0 0 0 5px var(--selected-error-border);
 }
 
 /* Hint Coach Card (non-blocking, docked in controls column) */
@@ -899,7 +934,12 @@ button:focus-visible {
         width: min(100%, clamp(420px, calc(100dvh - 380px), 740px));
     }
 
-    #board-wrapper {
+    #main-content:has(#hint-panel:not([hidden])) {
+        width: min(100%, clamp(380px, calc(100dvh - 540px), 620px));
+    }
+
+    #board-wrapper,
+    #main-content:has(#hint-panel:not([hidden])) #board-wrapper {
         width: 100%;
     }
 
@@ -926,8 +966,9 @@ button:focus-visible {
 @media (orientation: landscape) and (min-width: 640px) {
     #main-content {
         margin-block: auto;
-        width: auto;
+        width: 100%;
         max-width: 100%;
+        justify-content: center;
         grid-template-rows: auto 1fr;
         grid-template-areas:
             "board header"
@@ -941,8 +982,13 @@ button:focus-visible {
             "controls board";
     }
 
-    #board-wrapper {
+    #board-wrapper,
+    #main-content:has(#hint-panel:not([hidden])) #board-wrapper {
+        width: 100%;
+        max-width: none;
         margin-inline: 0;
+        position: sticky;
+        top: 6px;
     }
 
     #controls-sidebar {
@@ -953,18 +999,13 @@ button:focus-visible {
 /* Tall Landscape (>= 600px height): 3x6 Sidebar Palette */
 @media (orientation: landscape) and (min-width: 640px) and (min-height: 600px) {
     #main-content {
-        grid-template-columns: auto clamp(255px, 27vw, 325px);
+        grid-template-columns: minmax(0, min(calc(100dvh - 28px), 720px)) clamp(255px, 27vw, 325px);
         column-gap: 24px;
         row-gap: 10px;
     }
 
     body.left-handed #main-content {
-        grid-template-columns: clamp(255px, 27vw, 325px) auto;
-    }
-
-    #board-wrapper {
-        width: min(calc(100dvh - 28px), calc(100vw - clamp(255px, 27vw, 325px) - 48px), 720px);
-        max-width: none;
+        grid-template-columns: clamp(255px, 27vw, 325px) minmax(0, min(calc(100dvh - 28px), 720px));
     }
 
     #number-palette {
@@ -994,30 +1035,67 @@ button:focus-visible {
         font-size: 1.7rem;
     }
 
+    /* Switch sidebar palette to compact 6x3 while Hint Coach Card is open so all controls stay on-screen */
+    #hint-panel:not([hidden]) + #number-palette {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        grid-template-areas:
+            "num1 num2 num3 pencil pen backspace"
+            "num4 num5 num6 undo redo hint"
+            "num7 num8 num9 check restart help";
+        gap: 6px;
+    }
+
+    #hint-panel:not([hidden]) + #number-palette .palette-number,
+    #hint-panel:not([hidden]) + #number-palette button.palette-icon {
+        aspect-ratio: auto;
+        min-height: 36px;
+        height: clamp(36px, 5.2dvh, 46px);
+    }
+
+    #hint-panel:not([hidden]) + #number-palette .palette-number {
+        font-size: 1.2rem;
+    }
+
+    #hint-panel:not([hidden]) + #number-palette button.palette-icon {
+        font-size: 1.4rem;
+    }
+
     #status:empty {
         min-height: 2.25rem;
     }
 }
 
-/* Compact Landscape (< 600px height): Keep 6x3 3-Row Palette & Exact Width Budget */
+/* Compact Landscape (< 600px height): Keep 6x3 3-Row Palette & Scrollbar-Safe Grid Tracks */
 @media (orientation: landscape) and (min-width: 640px) and (max-height: 599px) {
     body {
         padding: 6px 10px;
     }
 
     #main-content {
-        grid-template-columns: auto clamp(240px, 38vw, 320px);
+        grid-template-columns: minmax(0, min(calc(100dvh - 18px), 575px)) clamp(240px, 38vw, 320px);
         column-gap: 14px;
         row-gap: 6px;
     }
 
     body.left-handed #main-content {
-        grid-template-columns: clamp(240px, 38vw, 320px) auto;
+        grid-template-columns: clamp(240px, 38vw, 320px) minmax(0, min(calc(100dvh - 18px), 575px));
     }
 
-    #board-wrapper {
-        width: min(calc(100dvh - 18px), calc(100vw - clamp(240px, 38vw, 320px) - 34px), 575px);
-        max-width: none;
+    .hint-panel {
+        padding: 7px 9px;
+        gap: 4px;
+    }
+
+    .hint-stage-text {
+        font-size: 0.82rem;
+        line-height: 1.3;
+        max-height: 4.2em;
+        overflow-y: auto;
+    }
+
+    .hint-nav-btn {
+        padding: 4px 8px;
+        font-size: 0.78rem;
     }
 
     #top-header {
@@ -1169,9 +1247,14 @@ button:focus-visible {
 }
 
 .toggle-switch input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
     opacity: 0;
-    width: 0;
-    height: 0;
+    cursor: pointer;
+    z-index: 1;
 }
 
 .slider {
@@ -1313,7 +1396,13 @@ input:checked + .slider:before {
 }
 
 .shortcut-key-icon .material-symbols-outlined {
+    display: inline-block;
+    width: 1.15em;
+    height: 1.15em;
     font-size: 1.15em;
+    line-height: 1;
+    overflow: hidden;
+    flex-shrink: 0;
     color: var(--text-color);
 }
 

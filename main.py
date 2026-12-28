@@ -5,18 +5,16 @@ import logging
 import os
 from pathlib import Path
 import time
-from typing import Any, Deque, Dict, List
+from typing import Any, Deque, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, field_validator
-from sudokutools.solve import init_candidates
-from sudokutools.sudoku import Sudoku
+from pydantic import BaseModel, StrictInt, field_validator, model_validator
 
 from game import SudokuGame
-from hint_engine import get_next_hint
+from hint_engine import _build_peer_candidates, get_next_hint
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +26,8 @@ GRID_SIZE = 9
 MAX_POST_BODY_BYTES = 16 * 1024
 NEW_GAME_RATE_LIMIT = 20
 NEW_GAME_RATE_WINDOW_S = 60.0
+HINT_RATE_LIMIT = 120
+HINT_RATE_WINDOW_S = 60.0
 MAX_TRACKED_IPS = 2048
 
 
@@ -58,75 +58,165 @@ app = FastAPI(
 )
 
 _new_game_rate_buckets: Dict[str, Deque[float]] = {}
+_hint_rate_buckets: Dict[str, Deque[float]] = {}
 
 
-def _get_client_ip(request: Request) -> str:
-    host = request.client.host if request.client else "unknown"
-    forwarded_for = request.headers.get("x-forwarded-for")
+def _extract_client_ip(host: str, forwarded_for: Optional[str]) -> str:
+    """Extracts client IP safely behind a local single-hop reverse proxy (e.g. Caddy).
+
+    When the TCP peer is loopback, trusts the rightmost X-Forwarded-For entry
+    appended by the local proxy rather than the client-spoofable leftmost entry.
+    """
     if forwarded_for and host in ("127.0.0.1", "::1"):
-        return forwarded_for.split(",")[0].strip() or host
+        parts = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+        if parts:
+            return parts[-1]
     return host
 
 
-def _check_new_game_rate_limit(client_ip: str) -> bool:
+def _check_rate_limit(
+    buckets: Dict[str, Deque[float]],
+    client_ip: str,
+    limit: int,
+    window_s: float,
+) -> bool:
     now = time.monotonic()
-    cutoff = now - NEW_GAME_RATE_WINDOW_S
+    cutoff = now - window_s
 
-    if len(_new_game_rate_buckets) >= MAX_TRACKED_IPS and client_ip not in _new_game_rate_buckets:
+    if len(buckets) >= MAX_TRACKED_IPS and client_ip not in buckets:
         stale_ips = [
-            ip for ip, timestamps in _new_game_rate_buckets.items()
+            ip for ip, timestamps in buckets.items()
             if not timestamps or timestamps[-1] < cutoff
         ]
         for ip in stale_ips:
-            del _new_game_rate_buckets[ip]
-        if len(_new_game_rate_buckets) >= MAX_TRACKED_IPS:
-            oldest_ip = next(iter(_new_game_rate_buckets))
-            del _new_game_rate_buckets[oldest_ip]
+            del buckets[ip]
+        if len(buckets) >= MAX_TRACKED_IPS:
+            oldest_ip = next(iter(buckets))
+            del buckets[oldest_ip]
 
-    bucket = _new_game_rate_buckets.setdefault(client_ip, deque())
+    bucket = buckets.setdefault(client_ip, deque())
     while bucket and bucket[0] < cutoff:
         bucket.popleft()
 
-    if len(bucket) >= NEW_GAME_RATE_LIMIT:
+    if len(bucket) >= limit:
         return False
 
     bucket.append(now)
     return True
 
 
-@app.middleware("http")
-async def security_and_cache_middleware(request: Request, call_next):
-    """Enforces POST payload size caps, /api/new-game rate limiting, and Cache-Control headers."""
-    path = request.url.path
+class _PayloadTooLargeError(Exception):
+    """Internal sentinel raised when an incoming POST body stream exceeds MAX_POST_BODY_BYTES."""
 
-    if request.method == "POST":
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                if int(content_length) > MAX_POST_BODY_BYTES:
-                    return JSONResponse(status_code=413, content={"detail": "Request payload too large."})
-            except ValueError:
-                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
-        body = await request.body()
-        if len(body) > MAX_POST_BODY_BYTES:
-            return JSONResponse(status_code=413, content={"detail": "Request payload too large."})
 
-    if path == "/api/new-game" and request.method == "GET":
-        client_ip = _get_client_ip(request)
-        if not _check_new_game_rate_limit(client_ip):
-            return JSONResponse(
-                status_code=429,
-                content={"detail": "Too many new game requests. Please wait a moment and try again."},
-                headers={"Retry-After": str(int(NEW_GAME_RATE_WINDOW_S))},
-            )
+class SecurityAndCacheMiddleware:
+    """Pure ASGI middleware enforcing streaming POST size caps, per-IP rate limits, and Cache-Control."""
 
-    response = await call_next(request)
-    if path.startswith("/static"):
-        response.headers["Cache-Control"] = "no-cache"
-    elif path.startswith("/api"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
+    def __init__(self, asgi_app: Any) -> None:
+        self.app = asgi_app
 
+    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = scope.get("method", "GET").upper()
+        path = scope.get("path", "")
+        raw_headers = scope.get("headers") or []
+        headers_map: Dict[bytes, bytes] = {}
+        for k, v in raw_headers:
+            kl = k.lower()
+            if kl in headers_map:
+                headers_map[kl] = headers_map[kl] + b", " + v
+            else:
+                headers_map[kl] = v
+
+        client = scope.get("client")
+        client_host = client[0] if client else "unknown"
+        xff_bytes = headers_map.get(b"x-forwarded-for")
+        xff_str = xff_bytes.decode("latin-1") if xff_bytes else None
+        client_ip = _extract_client_ip(client_host, xff_str)
+
+        cache_value: Optional[bytes] = None
+        if path == "/" or path.startswith("/static"):
+            cache_value = b"no-cache"
+        elif path.startswith("/api"):
+            cache_value = b"no-store"
+
+        response_started = False
+
+        async def wrapped_send(message: Dict[str, Any]) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+                if cache_value is not None:
+                    out_headers = [
+                        (k, v) for k, v in message.get("headers", [])
+                        if k.lower() != b"cache-control"
+                    ]
+                    out_headers.append((b"cache-control", cache_value))
+                    message = {**message, "headers": out_headers}
+            await send(message)
+
+        if method == "POST":
+            cl_bytes = headers_map.get(b"content-length")
+            if cl_bytes is not None:
+                try:
+                    cl_val = int(cl_bytes.decode("latin-1").strip())
+                except ValueError:
+                    resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                    await resp(scope, receive, wrapped_send)
+                    return
+                if cl_val < 0:
+                    resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                    await resp(scope, receive, wrapped_send)
+                    return
+                if cl_val > MAX_POST_BODY_BYTES:
+                    resp = JSONResponse(status_code=413, content={"detail": "Request payload too large."})
+                    await resp(scope, receive, wrapped_send)
+                    return
+
+            if path in ("/api/get-hints", "/api/next-hint"):
+                if not _check_rate_limit(_hint_rate_buckets, client_ip, HINT_RATE_LIMIT, HINT_RATE_WINDOW_S):
+                    resp = JSONResponse(
+                        status_code=429,
+                        content={"detail": "Too many hint requests. Please wait a moment and try again."},
+                        headers={"Retry-After": str(int(HINT_RATE_WINDOW_S))},
+                    )
+                    await resp(scope, receive, wrapped_send)
+                    return
+
+        if path == "/api/new-game" and method == "GET":
+            if not _check_rate_limit(_new_game_rate_buckets, client_ip, NEW_GAME_RATE_LIMIT, NEW_GAME_RATE_WINDOW_S):
+                resp = JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many new game requests. Please wait a moment and try again."},
+                    headers={"Retry-After": str(int(NEW_GAME_RATE_WINDOW_S))},
+                )
+                await resp(scope, receive, wrapped_send)
+                return
+
+        total_received = 0
+
+        async def limited_receive() -> Dict[str, Any]:
+            nonlocal total_received
+            message = await receive()
+            if message.get("type") == "http.request":
+                body_chunk = message.get("body", b"")
+                total_received += len(body_chunk)
+                if total_received > MAX_POST_BODY_BYTES:
+                    raise _PayloadTooLargeError()
+            return message
+
+        try:
+            await self.app(scope, limited_receive if method == "POST" else receive, wrapped_send)
+        except _PayloadTooLargeError:
+            if not response_started:
+                resp = JSONResponse(status_code=413, content={"detail": "Request payload too large."})
+                await resp(scope, receive, wrapped_send)
+
+
+app.add_middleware(SecurityAndCacheMiddleware)
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -156,8 +246,8 @@ def _validate_candidates_grid(grid: List[List[List[int]]], field_name: str) -> L
 
 
 class HintRequest(BaseModel):
-    board: List[List[int]]
-    manual_removals: List[List[List[int]]]
+    board: List[List[StrictInt]]
+    manual_removals: List[List[List[StrictInt]]]
 
     @field_validator("board")
     @classmethod
@@ -171,10 +261,10 @@ class HintRequest(BaseModel):
 
 
 class NextHintRequest(BaseModel):
-    board: List[List[int]]
-    original_board: List[List[int]]
-    pencil_marks: List[List[List[int]]]
-    manual_removals: List[List[List[int]]]
+    board: List[List[StrictInt]]
+    original_board: List[List[StrictInt]]
+    pencil_marks: List[List[List[StrictInt]]]
+    manual_removals: List[List[List[StrictInt]]]
 
     @field_validator("board", "original_board")
     @classmethod
@@ -190,6 +280,15 @@ class NextHintRequest(BaseModel):
     @classmethod
     def validate_manual_removals(cls, v: List[List[List[int]]]) -> List[List[List[int]]]:
         return _validate_candidates_grid(v, "manual_removals")
+
+    @model_validator(mode="after")
+    def validate_clues_preserved(self) -> "NextHintRequest":
+        for r in range(GRID_SIZE):
+            for c in range(GRID_SIZE):
+                orig = self.original_board[r][c]
+                if orig != 0 and self.board[r][c] != orig:
+                    raise ValueError("Board must preserve all non-zero clues from original_board.")
+        return self
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -223,12 +322,8 @@ def new_game(difficulty: Difficulty = Difficulty.hard) -> Dict[str, List[List[in
 def get_hints(hint_request: HintRequest) -> Dict[str, List[List[List[int]]]]:
     """Provides possible peer-legal candidates for empty cells on the Sudoku board."""
     try:
-        logger.info("Getting hints using sudokutools...")
-        board_str = "\n".join("".join(map(str, row)) for row in hint_request.board)
-        board = Sudoku.decode(board_str)
-        init_candidates(board)
-
-        candidates = [[board.get_candidates(r, c) for c in range(GRID_SIZE)] for r in range(GRID_SIZE)]
+        logger.info("Computing peer-legal candidates...")
+        candidates = _build_peer_candidates(hint_request.board)
         for r in range(GRID_SIZE):
             for c in range(GRID_SIZE):
                 candidates[r][c] -= set(hint_request.manual_removals[r][c])

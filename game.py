@@ -58,133 +58,140 @@ class SudokuGame:
         return [row[:] for row in board]
 
     def generate_puzzle(self) -> Tuple[Board, Board]:
-        """Generates a new Sudoku puzzle and its solution using sudokutools.
+        """Generates a Sudoku puzzle and its solution with unified difficulty grading.
 
-        Difficulty consistency is validated before running brute-force solving, and
-        Easy/Medium puzzles reuse the logical solver's completed grid directly.
-        If sudokutools fails, falls back to a fast MRV backtracking generator.
+        Uses sudokutools when installed, or falls back cleanly to the pure-Python
+        MRV backtracking generator while applying the exact same difficulty checks.
 
         Returns:
             Tuple[Board, Board]: A tuple containing the generated puzzle board and its solution.
         """
-        try:
-            if generate is None or bruteforce is None:
-                raise RuntimeError("sudokutools is not installed")
+        difficulty_mapping = {
+            "easy": 35,
+            "medium": 30,
+            "hard": 25,
+        }
+        min_clues = difficulty_mapping[self.difficulty]
+        use_sudokutools = generate is not None and bruteforce is not None
+        if use_sudokutools:
+            logger.info("Generating '%s' puzzle using sudokutools...", self.difficulty)
+        else:
+            logger.info("Generating '%s' puzzle using pure-Python MRV generator...", self.difficulty)
 
-            logger.info("Attempting to generate puzzle using sudokutools...")
-            difficulty_mapping = {
-                "easy": 35,
-                "medium": 30,
-                "hard": 25,
-            }
-            min_clues = difficulty_mapping[self.difficulty]
+        max_retries = 25
+        best_candidate: Optional[Tuple[Tuple[int, int], Board, Optional[Board], Optional[object]]] = None
 
-            max_retries = 20
-            best_candidate: Optional[Tuple[Board, Optional[Board], object]] = None
-            last_puzzle_grid: Optional[Board] = None
-            last_solved_grid: Optional[Board] = None
-            last_raw_puzzle = None
+        def _resolve_solution(
+            solved_b: Optional[Board],
+            raw_st: Optional[object],
+        ) -> Board:
+            if solved_b is not None:
+                return solved_b
+            assert raw_st is not None and bruteforce is not None
+            return self._convert_sudoku_to_grid(next(bruteforce(raw_st)))
 
-            for attempt in range(max_retries):
-                puzzle = generate.generate(min_count=min_clues)
-                py_puzzle = self._convert_sudoku_to_grid(puzzle)
-                initial_cands = self._build_candidate_grid(py_puzzle)
-                initial_naked = sum(
-                    1
-                    for r in range(self.GRID_SIZE)
-                    for c in range(self.GRID_SIZE)
-                    if py_puzzle[r][c] == 0 and len(initial_cands[r][c]) == 1
-                )
+        for attempt in range(max_retries):
+            raw_st_puzzle: Optional[object] = None
+            raw_mrv_solution: Optional[Board] = None
 
-                is_basic, _, solved_board = self._solve_basic(py_puzzle)
-                last_puzzle_grid = py_puzzle
-                last_solved_grid = solved_board if is_basic else None
-                last_raw_puzzle = puzzle
+            if use_sudokutools:
+                try:
+                    assert generate is not None
+                    raw_st_puzzle = generate.generate(min_count=min_clues)
+                    py_puzzle = self._convert_sudoku_to_grid(raw_st_puzzle)
+                except Exception as e:
+                    logger.error("Error generating puzzle with sudokutools: %s", e, exc_info=True)
+                    logger.warning("Switching to pure-Python MRV puzzle generation method.")
+                    use_sudokutools = False
+                    raw_st_puzzle = None
+                    py_puzzle, raw_mrv_solution = self._original_generate_puzzle()
+            else:
+                py_puzzle, raw_mrv_solution = self._original_generate_puzzle()
 
-                if self.difficulty == "hard":
-                    if not is_basic:
-                        if is_human_solvable(py_puzzle):
-                            logger.info(
-                                "Generated puzzle passed 'hard' human-solvable check (Attempt %d/%d).",
-                                attempt + 1,
-                                max_retries,
-                            )
-                            solution = self._convert_sudoku_to_grid(next(bruteforce(puzzle)))
-                            return py_puzzle, solution
-                        logger.info(
-                            "Generated 'hard' puzzle required Extreme chains (Attempt %d/%d). Retrying...",
-                            attempt + 1,
-                            max_retries,
-                        )
-                        best_candidate = (py_puzzle, None, puzzle)
-                        continue
+            initial_cands = self._build_candidate_grid(py_puzzle)
+            initial_naked = sum(
+                1
+                for r in range(self.GRID_SIZE)
+                for c in range(self.GRID_SIZE)
+                if py_puzzle[r][c] == 0 and len(initial_cands[r][c]) == 1
+            )
+
+            is_basic, _, basic_solved = self._solve_basic(py_puzzle)
+            known_solution: Optional[Board] = basic_solved if is_basic else raw_mrv_solution
+
+            if self.difficulty == "hard":
+                if not is_basic and is_human_solvable(py_puzzle):
+                    logger.info(
+                        "Generated puzzle passed 'hard' human-solvable check (Attempt %d/%d).",
+                        attempt + 1,
+                        max_retries,
+                    )
+                    return py_puzzle, _resolve_solution(known_solution, raw_st_puzzle)
+
+                if not is_basic:
+                    logger.info(
+                        "Generated 'hard' puzzle required Extreme chains (Attempt %d/%d). Retrying...",
+                        attempt + 1,
+                        max_retries,
+                    )
+                    rank = (1, -initial_naked)
+                else:
                     logger.info(
                         "Generated puzzle was too easy for 'hard' (Attempt %d/%d). Retrying...",
                         attempt + 1,
                         max_retries,
                     )
-                    if best_candidate is None:
-                        best_candidate = (py_puzzle, solved_board, puzzle)
+                    rank = (2, -initial_naked)
 
-                elif self.difficulty == "medium":
-                    if is_basic and initial_naked <= 5:
-                        logger.info(
-                            "Generated puzzle passed 'medium' difficulty check (Attempt %d/%d).",
-                            attempt + 1,
-                            max_retries,
-                        )
-                        return py_puzzle, solved_board
+            elif self.difficulty == "medium":
+                if is_basic and initial_naked <= 5:
                     logger.info(
-                        "Generated puzzle did not match 'medium' criteria "
-                        "(is_basic=%s, initial_naked=%d, Attempt %d/%d). Retrying...",
-                        is_basic,
-                        initial_naked,
+                        "Generated puzzle passed 'medium' difficulty check (Attempt %d/%d).",
                         attempt + 1,
                         max_retries,
                     )
-                    if is_basic and best_candidate is None:
-                        best_candidate = (py_puzzle, solved_board, puzzle)
+                    return py_puzzle, basic_solved
+                logger.info(
+                    "Generated puzzle did not match 'medium' criteria "
+                    "(is_basic=%s, initial_naked=%d, Attempt %d/%d). Retrying...",
+                    is_basic,
+                    initial_naked,
+                    attempt + 1,
+                    max_retries,
+                )
+                rank = (2, -initial_naked) if is_basic else (1, -initial_naked)
 
-                else:  # Easy
-                    if is_basic and initial_naked >= 4:
-                        logger.info(
-                            "Generated puzzle passed 'easy' difficulty check (Attempt %d/%d).",
-                            attempt + 1,
-                            max_retries,
-                        )
-                        return py_puzzle, solved_board
+            else:  # Easy
+                if is_basic and initial_naked >= 4:
                     logger.info(
-                        "Generated puzzle did not match 'easy' criteria "
-                        "(is_basic=%s, initial_naked=%d, Attempt %d/%d). Retrying...",
-                        is_basic,
-                        initial_naked,
+                        "Generated puzzle passed 'easy' difficulty check (Attempt %d/%d).",
                         attempt + 1,
                         max_retries,
                     )
-                    if is_basic and best_candidate is None:
-                        best_candidate = (py_puzzle, solved_board, puzzle)
+                    return py_puzzle, basic_solved
+                logger.info(
+                    "Generated puzzle did not match 'easy' criteria "
+                    "(is_basic=%s, initial_naked=%d, Attempt %d/%d). Retrying...",
+                    is_basic,
+                    initial_naked,
+                    attempt + 1,
+                    max_retries,
+                )
+                rank = (2, initial_naked) if is_basic else (1, initial_naked)
 
-            logger.warning("Max retries reached for '%s' generation. Returning best candidate.", self.difficulty)
-            if best_candidate is not None:
-                cand_puzzle, cand_solution, cand_raw = best_candidate
-                if cand_solution is None:
-                    cand_solution = self._convert_sudoku_to_grid(next(bruteforce(cand_raw)))
-                return cand_puzzle, cand_solution
+            if best_candidate is None or rank > best_candidate[0]:
+                best_candidate = (rank, py_puzzle, known_solution, raw_st_puzzle)
 
-            assert last_puzzle_grid is not None and last_raw_puzzle is not None
-            if last_solved_grid is None:
-                last_solved_grid = self._convert_sudoku_to_grid(next(bruteforce(last_raw_puzzle)))
-            return last_puzzle_grid, last_solved_grid
-        except Exception as e:
-            logger.error("Error generating puzzle with sudokutools: %s", e, exc_info=True)
-            logger.warning("Falling back to pure-Python MRV puzzle generation method.")
-            return self._original_generate_puzzle()
+        logger.warning("Max retries reached for '%s' generation. Returning best candidate.", self.difficulty)
+        assert best_candidate is not None
+        _, cand_puzzle, cand_solution, cand_raw_st = best_candidate
+        return cand_puzzle, _resolve_solution(cand_solution, cand_raw_st)
 
     def _original_generate_puzzle(self) -> Tuple[Board, Board]:
         """Generates a uniquely solvable Sudoku puzzle via MRV backtracking (fallback)."""
         board: Board = self._original_generate_solved_board()
         solution_board: Board = self._copy_board(board)
-        squares_to_remove: int = {"easy": 43, "medium": 51, "hard": 55}[self.difficulty]
+        squares_to_remove: int = {"easy": 43, "medium": 51, "hard": 56}[self.difficulty]
 
         cells: List[Tuple[int, int]] = [(r, c) for r in range(self.GRID_SIZE) for c in range(self.GRID_SIZE)]
         random.shuffle(cells)
@@ -424,15 +431,3 @@ class SudokuGame:
 
         is_complete = all(val != 0 for row in work for val in row)
         return is_complete, steps, work
-
-    def _get_candidates(self, board: Board, r: int, c: int) -> Set[int]:
-        if board[r][c] != 0:
-            return set()
-
-        candidates = set(range(1, 10))
-        candidates.difference_update(board[r])
-        candidates.difference_update(board[row][c] for row in range(self.GRID_SIZE))
-        br, bc = (r // 3) * 3, (c // 3) * 3
-        for rr in range(br, br + 3):
-            candidates.difference_update(board[rr][bc : bc + 3])
-        return candidates

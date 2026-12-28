@@ -11,6 +11,7 @@ Provides:
 """
 
 from collections import deque
+from functools import lru_cache
 from itertools import combinations
 from typing import Deque, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
@@ -299,6 +300,19 @@ def _solve_board_mrv(board: Board, solution_limit: int = 2) -> List[Board]:
     return solutions
 
 
+@lru_cache(maxsize=128)
+def _solve_cached_mrv(
+    flat_board: Tuple[Tuple[int, ...], ...],
+) -> Tuple[Tuple[Tuple[int, ...], ...], ...]:
+    sols = _solve_board_mrv([list(row) for row in flat_board], solution_limit=2)
+    return tuple(tuple(tuple(row) for row in sol) for sol in sols)
+
+
+def _solve_board_cached(board: Board) -> List[Board]:
+    key = tuple(tuple(row) for row in board)
+    return [[list(row) for row in sol] for sol in _solve_cached_mrv(key)]
+
+
 def _is_board_valid_and_complete(board: Board) -> bool:
     expected = set(range(1, 10))
     for _, _, _, cells in ALL_UNITS:
@@ -486,17 +500,25 @@ def _find_hidden_single(board: Board, cands: CandsGrid) -> Optional[dict]:
                 tr, tc = spots[0]
                 other_empties = [cell for cell in empty_cells if cell != (tr, tc)]
                 blockers: List[Cell] = []
+                blocked_empties = 0
                 for er, ec in other_empties:
                     for pr, pc in sorted(PEERS[(er, ec)]):
                         if board[pr][pc] == digit:
+                            blocked_empties += 1
                             if (pr, pc) not in blockers:
                                 blockers.append((pr, pc))
                             break
-                blocker_desc = (
-                    f"Existing {digit}s at {format_cells(blockers)} rule out every other empty spot in {unit_label}."
-                    if blockers
-                    else f"Your remaining candidate notes leave only one spot for {digit} in {unit_label}."
-                )
+                if blockers and blocked_empties == len(other_empties):
+                    blocker_desc = (
+                        f"Existing {digit}s at {format_cells(blockers)} rule out every other empty spot in {unit_label}."
+                    )
+                elif blockers:
+                    blocker_desc = (
+                        f"Existing {digit}s at {format_cells(blockers)} together with your candidate eliminations "
+                        f"leave only one spot for {digit} in {unit_label}."
+                    )
+                else:
+                    blocker_desc = f"Your remaining candidate notes leave only one spot for {digit} in {unit_label}."
                 return _make_result(
                     move_kind="placement",
                     strategy_id="hidden_single",
@@ -1041,19 +1063,30 @@ def _find_unique_rectangle(board: Board, cands: CandsGrid, has_unique_solution: 
             # Must span exactly 2 boxes to be a deadly Unique Rectangle
             if len({box_index(r, c) for r, c in rect}) != 2:
                 continue
-            common = cands[r1][c1] & cands[r1][c2] & cands[r2][c1] & cands[r2][c2]
-            if len(common) < 2:
+            candidate_pairs = sorted({
+                tuple(sorted(cands[r][c]))
+                for r, c in rect
+                if len(cands[r][c]) == 2
+            })
+            if not candidate_pairs:
                 continue
-            for a, b in combinations(sorted(common), 2):
+            for a, b in candidate_pairs:
                 pair = {a, b}
                 floor = [cell for cell in rect if cands[cell[0]][cell[1]] == pair]
+                if len(floor) < 2:
+                    continue
                 roof = [cell for cell in rect if cands[cell[0]][cell[1]] != pair]
 
-                # UR Type 1: 3 floor cells == {a, b}, 1 roof cell has extra candidates
+                # UR Type 1: 3 floor cells == {a, b}, 1 roof cell has extra candidates + >=1 deadly digit
                 if len(floor) == 3 and len(roof) == 1:
                     rr, rc = roof[0]
-                    elims = {(rr, rc): {a, b}}
+                    rem = cands[rr][rc] & pair
+                    extra = cands[rr][rc] - pair
+                    if not (rem and extra):
+                        continue
+                    elims = {(rr, rc): rem}
                     keep_map = {cell: [a, b] for cell in floor}
+                    rem_phrase = " or ".join(str(d) for d in sorted(rem))
                     return _make_result(
                         move_kind="elimination",
                         strategy_id="unique_rectangle_1",
@@ -1068,7 +1101,7 @@ def _find_unique_rectangle(board: Board, cands: CandsGrid, has_unique_solution: 
                             },
                             {
                                 "title": f"Step 2 of 3 · Deadly Pair {format_digits(pair)}",
-                                "text": f"Floor cells {format_cells(floor)} contain only {format_digits(pair)}. If roof {cell_name(rr, rc)} also took {a} or {b}, the puzzle would have two solutions.",
+                                "text": f"Floor cells {format_cells(floor)} contain only {format_digits(pair)}. If roof {cell_name(rr, rc)} also took {rem_phrase}, the puzzle would have two solutions.",
                                 "highlights": _make_highlights(
                                     pattern_cells=floor,
                                     pivot_cells=roof,
@@ -1092,55 +1125,56 @@ def _find_unique_rectangle(board: Board, cands: CandsGrid, has_unique_solution: 
                 # UR Type 2: 2 floor cells == {a, b}, 2 roof cells == {a, b, x}
                 if len(floor) == 2 and len(roof) == 2:
                     r_a, r_b = roof
-                    extra_a = cands[r_a[0]][r_a[1]] - pair
-                    extra_b = cands[r_b[0]][r_b[1]] - pair
-                    if len(extra_a) == 1 and extra_a == extra_b:
-                        x = next(iter(extra_a))
-                        common_peers = PEERS[r_a] & PEERS[r_b]
-                        elims = {
-                            cell: {x}
-                            for cell in sorted(common_peers)
-                            if cell not in rect and board[cell[0]][cell[1]] == 0 and x in cands[cell[0]][cell[1]]
-                        }
-                        if elims:
-                            keep_map = {cell: [a, b] for cell in floor}
-                            keep_map[r_a] = [x]
-                            keep_map[r_b] = [x]
-                            return _make_result(
-                                move_kind="elimination",
-                                strategy_id="unique_rectangle_2",
-                                strategy_name="Unique Rectangle (Type 2)",
-                                tier="Tough",
-                                needs_pencil_marks=True,
-                                stages=[
-                                    {
-                                        "title": "Step 1 of 3 · Look for a Unique Rectangle (Type 2)",
-                                        "text": f"Examine rectangle {format_cells(rect)} — two floor cells hold the exact same pair and both roof cells share one extra candidate.",
-                                        "highlights": _make_highlights(pattern_cells=floor, pivot_cells=roof),
-                                    },
-                                    {
-                                        "title": f"Step 2 of 3 · Extra Candidate {x} Must Appear in Roof",
-                                        "text": f"Floor cells {format_cells(floor)} are {format_digits(pair)}; roof cells {format_cells(roof)} both hold {format_digits({a, b, x})}. One roof cell must be {x} to avoid a deadly swap.",
-                                        "highlights": _make_highlights(
-                                            pattern_cells=floor,
-                                            pivot_cells=roof,
-                                            keep_candidates=keep_map,
-                                        ),
-                                    },
-                                    {
-                                        "title": "Step 3 of 3 · Candidate Elimination",
-                                        "text": f"Since either {cell_name(*r_a)} or {cell_name(*r_b)} must be {x}, eliminate {format_elim_summary(elims)}.",
-                                        "highlights": _make_highlights(
-                                            pattern_cells=floor,
-                                            pivot_cells=roof,
-                                            target_cells=list(elims.keys()),
-                                            keep_candidates=keep_map,
-                                            eliminate_candidates=elims,
-                                        ),
-                                    },
-                                ],
-                                eliminations=elims,
-                            )
+                    if pair.issubset(cands[r_a[0]][r_a[1]]) and pair.issubset(cands[r_b[0]][r_b[1]]):
+                        extra_a = cands[r_a[0]][r_a[1]] - pair
+                        extra_b = cands[r_b[0]][r_b[1]] - pair
+                        if len(extra_a) == 1 and extra_a == extra_b:
+                            x = next(iter(extra_a))
+                            common_peers = PEERS[r_a] & PEERS[r_b]
+                            elims = {
+                                cell: {x}
+                                for cell in sorted(common_peers)
+                                if cell not in rect and board[cell[0]][cell[1]] == 0 and x in cands[cell[0]][cell[1]]
+                            }
+                            if elims:
+                                keep_map = {cell: [a, b] for cell in floor}
+                                keep_map[r_a] = [x]
+                                keep_map[r_b] = [x]
+                                return _make_result(
+                                    move_kind="elimination",
+                                    strategy_id="unique_rectangle_2",
+                                    strategy_name="Unique Rectangle (Type 2)",
+                                    tier="Tough",
+                                    needs_pencil_marks=True,
+                                    stages=[
+                                        {
+                                            "title": "Step 1 of 3 · Look for a Unique Rectangle (Type 2)",
+                                            "text": f"Examine rectangle {format_cells(rect)} — two floor cells hold the exact same pair and both roof cells share one extra candidate.",
+                                            "highlights": _make_highlights(pattern_cells=floor, pivot_cells=roof),
+                                        },
+                                        {
+                                            "title": f"Step 2 of 3 · Extra Candidate {x} Must Appear in Roof",
+                                            "text": f"Floor cells {format_cells(floor)} are {format_digits(pair)}; roof cells {format_cells(roof)} both hold {format_digits({a, b, x})}. One roof cell must be {x} to avoid a deadly swap.",
+                                            "highlights": _make_highlights(
+                                                pattern_cells=floor,
+                                                pivot_cells=roof,
+                                                keep_candidates=keep_map,
+                                            ),
+                                        },
+                                        {
+                                            "title": "Step 3 of 3 · Candidate Elimination",
+                                            "text": f"Since either {cell_name(*r_a)} or {cell_name(*r_b)} must be {x}, eliminate {format_elim_summary(elims)}.",
+                                            "highlights": _make_highlights(
+                                                pattern_cells=floor,
+                                                pivot_cells=roof,
+                                                target_cells=list(elims.keys()),
+                                                keep_candidates=keep_map,
+                                                eliminate_candidates=elims,
+                                            ),
+                                        },
+                                    ],
+                                    eliminations=elims,
+                                )
 
                     # UR Type 4: Roof cells share a house with a strong link on one UR digit
                     shared_houses = []
@@ -1853,55 +1887,68 @@ def _find_xy_chain(board: Board, cands: CandsGrid, max_len: int = 8) -> Optional
     bivalue = [(r, c) for r in range(GRID_SIZE) for c in range(GRID_SIZE) if board[r][c] == 0 and len(cands[r][c]) == 2]
     if len(bivalue) < 4:
         return None
+    bivalue_set = set(bivalue)
     bi_peers: Dict[Cell, List[Cell]] = {
-        cell: sorted(PEERS[cell] & set(bivalue)) for cell in bivalue
+        cell: sorted(PEERS[cell] & bivalue_set) for cell in bivalue
     }
 
-    # BFS across increasing chain lengths (4..max_len) to guarantee the shortest chain
-    best_chain: Optional[Tuple[Tuple[Cell, ...], int, Dict[Cell, Set[int]]]] = None
-    for target_len in range(4, max_len + 1):
-        for start in bivalue:
-            for x in sorted(cands[start[0]][start[1]]):
-                y0 = next(iter(cands[start[0]][start[1]] - {x}))
-                queue: Deque[Tuple[Tuple[Cell, ...], int]] = deque([((start,), y0)])
-                seen_states: Set[Tuple[Cell, int]] = {(start, y0)}
-                while queue:
-                    path, cur_y = queue.popleft()
-                    if len(path) == target_len:
-                        if cur_y == x:
-                            end = path[-1]
-                            common_peers = PEERS[start] & PEERS[end]
-                            elims = {
-                                cell: {x}
-                                for cell in sorted(common_peers)
-                                if cell not in (start, end)
-                                and board[cell[0]][cell[1]] == 0
-                                and x in cands[cell[0]][cell[1]]
-                            }
-                            if elims:
-                                best_chain = (path, x, elims)
-                                break
-                        continue
+    # Single-pass level-synchronous BFS across chain lengths 2..max_len:
+    # guarantees shortest chain first, allows up to K=3 distinct prefixes per
+    # (start, x, cell, cur_y) to avoid single-witness vertex-disjoint pruning,
+    # and enforces a hard expansion cap so adversarial dense grids stay fast.
+    max_expansions = 20_000
+    frontier: List[Tuple[Tuple[Cell, ...], int, Cell, int, Tuple[Cell, ...]]] = []
+    for start in bivalue:
+        for x in sorted(cands[start[0]][start[1]]):
+            x_peers = tuple(
+                cell for cell in sorted(PEERS[start])
+                if board[cell[0]][cell[1]] == 0 and x in cands[cell[0]][cell[1]]
+            )
+            if not x_peers:
+                continue
+            y0 = next(iter(cands[start[0]][start[1]] - {x}))
+            frontier.append(((start,), y0, start, x, x_peers))
 
-                    last = path[-1]
-                    for nxt in bi_peers[last]:
-                        if nxt in path:
-                            continue
-                        nxt_cands = cands[nxt[0]][nxt[1]]
-                        if cur_y not in nxt_cands:
-                            continue
-                        nxt_y = next(iter(nxt_cands - {cur_y}))
-                        state_key = (nxt, nxt_y)
-                        if len(path) + 1 < target_len and state_key in seen_states:
-                            continue
-                        seen_states.add(state_key)
-                        queue.append((path + (nxt,), nxt_y))
-                if best_chain is not None:
+    best_chain: Optional[Tuple[Tuple[Cell, ...], int, Dict[Cell, Set[int]]]] = None
+    visit_counts: Dict[Tuple[Cell, int, Cell, int], int] = {}
+    expansions = 0
+
+    for depth in range(2, max_len + 1):
+        next_frontier: List[Tuple[Tuple[Cell, ...], int, Cell, int, Tuple[Cell, ...]]] = []
+        for path, cur_y, start, x, x_peers in frontier:
+            last = path[-1]
+            for nxt in bi_peers[last]:
+                if nxt in path:
+                    continue
+                nxt_cands = cands[nxt[0]][nxt[1]]
+                if cur_y not in nxt_cands:
+                    continue
+                expansions += 1
+                if expansions > max_expansions:
                     break
-            if best_chain is not None:
+                nxt_y = next(iter(nxt_cands - {cur_y}))
+                new_path = path + (nxt,)
+                if depth >= 4 and nxt_y == x:
+                    nxt_peers = PEERS[nxt]
+                    elims = {
+                        cell: {x}
+                        for cell in x_peers
+                        if cell != nxt and cell in nxt_peers
+                    }
+                    if elims:
+                        best_chain = (new_path, x, elims)
+                        break
+                if depth < max_len:
+                    state_key = (start, x, nxt, nxt_y)
+                    cnt = visit_counts.get(state_key, 0)
+                    if cnt < 3:
+                        visit_counts[state_key] = cnt + 1
+                        next_frontier.append((new_path, nxt_y, start, x, x_peers))
+            if best_chain is not None or expansions > max_expansions:
                 break
-        if best_chain is not None:
+        if best_chain is not None or expansions > max_expansions or not next_frontier:
             break
+        frontier = next_frontier
 
     if best_chain is None:
         return None
@@ -2047,13 +2094,48 @@ def get_next_hint(
             wiki_url="",
         )
 
-    # 0a. Rule conflicts on board
+    # 0a. Original clue consistency check (guards uniqueness strategies on direct API/Python calls)
+    mismatched_clues = [
+        (r, c)
+        for r in range(GRID_SIZE)
+        for c in range(GRID_SIZE)
+        if original_board[r][c] != 0 and board[r][c] != original_board[r][c]
+    ]
+    if mismatched_clues:
+        return _make_result(
+            move_kind="conflict",
+            strategy_id="clue_mismatch",
+            strategy_name="Modified Clue",
+            tier="Check",
+            needs_pencil_marks=False,
+            stages=[
+                {
+                    "title": "Step 1 of 3 · Original Clue Mismatch",
+                    "text": "One or more starting clues on the board no longer match the original puzzle.",
+                    "highlights": _make_highlights(),
+                },
+                {
+                    "title": "Step 2 of 3 · Inspect Altered Clue Cells",
+                    "text": f"Check the starting clue cell(s) at {format_cells(mismatched_clues)}.",
+                    "highlights": _make_highlights(pattern_cells=mismatched_clues),
+                },
+                {
+                    "title": "Step 3 of 3 · Restore Original Clues",
+                    "text": f"Restore the original starting clue value(s) at {format_cells(mismatched_clues)} or restart the puzzle.",
+                    "highlights": _make_highlights(target_cells=mismatched_clues),
+                },
+            ],
+            clear_cells=mismatched_clues,
+            wiki_url="",
+        )
+
+    # 0b. Rule conflicts on board
     conflict = _detect_rule_conflict(board, original_board)
     if conflict is not None:
         return conflict
 
-    # Solve original_board via MRV to check uniqueness & catch hidden mistakes
-    solutions = _solve_board_mrv(original_board, solution_limit=2)
+    # Solve original_board via cached MRV to check uniqueness & catch hidden mistakes
+    solutions = _solve_board_cached(original_board)
     is_unique = len(solutions) == 1
     solution_grid = solutions[0] if solutions else None
 
@@ -2073,11 +2155,81 @@ def get_next_hint(
                 if all_empty_have_marks and pencil_marks is not None:
                     cands[r][c] &= set(pencil_marks[r][c])
 
-    # 0b. Hidden mistake or accidental fatal pencil elimination
+    # 0c. Hidden mistake or accidental fatal pencil elimination
     if solution_grid is not None:
         mistake = _detect_hidden_mistake(board, original_board, solution_grid, cands, is_unique)
         if mistake is not None:
             return mistake
+
+    # 0d. Dead-end empty cell check (guards non-unique or 0-solution boards)
+    raw_peer_cands: Optional[CandsGrid] = None
+    for r in range(GRID_SIZE):
+        for c in range(GRID_SIZE):
+            if board[r][c] == 0 and len(cands[r][c]) == 0:
+                if raw_peer_cands is None:
+                    raw_peer_cands = _build_peer_candidates(board)
+                b = box_index(r, c)
+                if len(raw_peer_cands[r][c]) > 0:
+                    return _make_result(
+                        move_kind="mistake",
+                        strategy_id="missing_candidate",
+                        strategy_name="Candidate Check",
+                        tier="Check",
+                        needs_pencil_marks=True,
+                        stages=[
+                            {
+                                "title": "Step 1 of 3 · Missing Candidate in Notes",
+                                "text": "Every legal candidate has been crossed out in one of the empty cells.",
+                                "highlights": _make_highlights(),
+                            },
+                            {
+                                "title": f"Step 2 of 3 · Check Notes in {box_name(b)}",
+                                "text": f"Look closely at the pencil candidates inside {box_name(b)}.",
+                                "highlights": _make_highlights(
+                                    secondary_cells=[cell for cell in BOX_UNITS[b] if board[cell[0]][cell[1]] == 0]
+                                ),
+                            },
+                            {
+                                "title": f"Step 3 of 3 · Restore Notes on {cell_name(r, c)}",
+                                "text": f"Cell {cell_name(r, c)} has no candidates left in your pencil notes. Clear {cell_name(r, c)} (Backspace) and reload pencil marks (H).",
+                                "highlights": _make_highlights(target_cells=[(r, c)]),
+                            },
+                        ],
+                        clear_cells=[(r, c)],
+                        wiki_url="",
+                    )
+                editable_peers = [
+                    (pr, pc)
+                    for pr, pc in sorted(PEERS[(r, c)])
+                    if original_board[pr][pc] == 0 and board[pr][pc] != 0
+                ]
+                clear_targets = editable_peers if editable_peers else [(r, c)]
+                return _make_result(
+                    move_kind="mistake",
+                    strategy_id="wrong_entry",
+                    strategy_name="Dead End Detected",
+                    tier="Check",
+                    needs_pencil_marks=False,
+                    stages=[
+                        {
+                            "title": "Step 1 of 3 · Dead End Detected",
+                            "text": f"Cell {cell_name(r, c)} has no legal digits remaining — an earlier entry created a dead end.",
+                            "highlights": _make_highlights(pivot_cells=[(r, c)]),
+                        },
+                        {
+                            "title": f"Step 2 of 3 · Inspect Peers of {cell_name(r, c)}",
+                            "text": f"Review your entries seeing {cell_name(r, c)} ({format_cells(clear_targets)}).",
+                            "highlights": _make_highlights(pivot_cells=[(r, c)], secondary_cells=clear_targets),
+                        },
+                        {
+                            "title": "Step 3 of 3 · Re-evaluate Peer Entries",
+                            "text": f"Clear or revisit your entries at {format_cells(clear_targets)} to reopen a legal candidate for {cell_name(r, c)}.",
+                            "highlights": _make_highlights(pivot_cells=[(r, c)], target_cells=clear_targets),
+                        },
+                    ],
+                    clear_cells=clear_targets,
+                    wiki_url="",
+                )
 
     # 1..21. Ordered human strategies
     step = _find_logical_step(board, cands, is_unique)
@@ -2091,7 +2243,7 @@ def get_next_hint(
 def is_human_solvable(board: Board, max_steps: int = 250) -> bool:
     """Returns True if `board` can be fully solved using our Basic + Tough + XY-Chain strategies."""
     work = [row[:] for row in board]
-    solutions = _solve_board_mrv(work, solution_limit=2)
+    solutions = _solve_board_cached(work)
     is_unique = len(solutions) == 1
     cands = _build_peer_candidates(work)
 

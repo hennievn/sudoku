@@ -965,8 +965,101 @@ def test_generated_games_soundness_and_speed() -> None:
 
 
 def test_pencil_marks_respected_by_get_next_hint() -> None:
-    # Verify passing full pencil_marks with a valid manual elimination reveals the resulting Naked Single
+    # 1. Advance a tough puzzle until no basic Single exists, then pass full pencil_marks
+    #    with non-solution candidates removed on one cell -> verify Naked Single fires on that cell.
     puzzle = _parse_grid(
+        "009748000"
+        "700000000"
+        "020109000"
+        "007000240"
+        "064010590"
+        "098000300"
+        "000803020"
+        "000000006"
+        "000275900"
+    )
+    sol = he._solve_board_mrv(puzzle, 1)[0]
+    board = [row[:] for row in puzzle]
+    for _ in range(81):
+        h = he.get_next_hint(board, puzzle)
+        if h["move_kind"] != "placement":
+            break
+        for p in h["expected_completion"]["placements"]:
+            board[p["cell"][0]][p["cell"][1]] = p["digit"]
+
+    cands = he._build_peer_candidates(board)
+    # Pick an empty cell whose non-solution candidates each appear >= 3 times in its row, col, and box
+    # so narrowing it to [sol[tr][tc]] exposes a Naked Single without first creating a Hidden Single.
+    def _creates_no_hidden_single(r: int, c: int) -> bool:
+        b = he.box_index(r, c)
+        for d in cands[r][c] - {sol[r][c]}:
+            if sum(1 for rr, cc in he.ROW_UNITS[r] if board[rr][cc] == 0 and d in cands[rr][cc]) <= 2:
+                return False
+            if sum(1 for rr, cc in he.COL_UNITS[c] if board[rr][cc] == 0 and d in cands[rr][cc]) <= 2:
+                return False
+            if sum(1 for rr, cc in he.BOX_UNITS[b] if board[rr][cc] == 0 and d in cands[rr][cc]) <= 2:
+                return False
+        return True
+
+    target_cell = next(
+        (r, c) for r in range(9) for c in range(9)
+        if board[r][c] == 0 and len(cands[r][c]) >= 2 and _creates_no_hidden_single(r, c)
+    )
+    tr, tc = target_cell
+    pencil_marks = [[sorted(cands[r][c]) for c in range(9)] for r in range(9)]
+    pencil_marks[tr][tc] = [sol[tr][tc]]
+    hint = he.get_next_hint(board, puzzle, pencil_marks=pencil_marks)
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "naked_single", f"Expected naked_single, got {hint['strategy_id']}"
+    assert _placements_to_dict(hint) == {(tr, tc): sol[tr][tc]}
+
+    # 2. Partial Snyder notes omitting a cell's true digit on a subset of cells must NOT trigger mistake
+    snyder_marks = [[[] for _ in range(9)] for _ in range(9)]
+    non_sol = [d for d in sorted(cands[tr][tc]) if d != sol[tr][tc]]
+    snyder_marks[tr][tc] = non_sol
+    hint_snyder = he.get_next_hint(board, puzzle, pencil_marks=snyder_marks)
+    _assert_valid_hint_schema(hint_snyder)
+    assert hint_snyder["move_kind"] != "mistake", f"Partial Snyder notes triggered false mistake: {hint_snyder}"
+
+
+def test_ur_partial_roof_and_hidden_single_mixed_prose() -> None:
+    # UR Type 1 with one UR digit (7) already eliminated from roof (1,3) -> still eliminates 2!
+    board1, cands1 = _make_board_and_cands({
+        (0, 0): {2, 7},
+        (0, 3): {2, 7},
+        (1, 0): {2, 7},
+        (1, 3): {2, 9},
+    })
+    h1 = he._find_unique_rectangle(board1, cands1, has_unique_solution=True)
+    assert h1 is not None and h1["strategy_id"] == "unique_rectangle_1"
+    assert _elims_to_dict(h1) == {(1, 3): {2}}
+
+    # UR Type 4 with elim_d (7) only remaining in one roof cell (1,0) -> still eliminates 7 from (1,0)!
+    board4, cands4 = _make_board_and_cands({
+        (0, 0): {2, 7},
+        (0, 3): {2, 7},
+        (1, 0): {2, 7, 5},
+        (1, 3): {2, 8},
+        (1, 7): {5, 7, 8},
+    })
+    h4 = he._find_unique_rectangle(board4, cands4, has_unique_solution=True)
+    assert h4 is not None and h4["strategy_id"] == "unique_rectangle_4"
+    assert _elims_to_dict(h4) == {(1, 0): {7}}
+
+    # Hidden Single Stage 2 prose when one peer is blocked by a placed digit and another by elimination
+    board_hs, cands_hs = _make_board_and_cands({
+        (0, 0): {1, 2},     # Only spot for 1 in Box 1 (2 appears 3x, 3 appears 2x)
+        (0, 1): {2, 3},     # Blocked by placed 1 at (3, 1)
+        (1, 0): {2, 3},     # NOT blocked by any placed 1 (only candidate elimination)
+    })
+    board_hs[3][1] = 1
+    h_hs = he._find_hidden_single(board_hs, cands_hs)
+    assert h_hs is not None and h_hs["strategy_id"] == "hidden_single"
+    assert "together with your candidate eliminations" in h_hs["stages"][1]["text"]
+
+
+def test_clue_mismatch_dead_end_and_xy_chain_dos_guard() -> None:
+    original = _parse_grid(
         "530070000"
         "600195000"
         "098000060"
@@ -977,12 +1070,32 @@ def test_pencil_marks_respected_by_get_next_hint() -> None:
         "000419005"
         "000080079"
     )
-    cands = he._build_peer_candidates(puzzle)
-    pencil_marks = [[sorted(cands[r][c]) for c in range(9)] for r in range(9)]
-    manual_removals = [[[] for _ in range(9)] for _ in range(9)]
-    hint = he.get_next_hint(puzzle, puzzle, pencil_marks=pencil_marks, manual_removals=manual_removals)
-    _assert_valid_hint_schema(hint)
-    assert hint["move_kind"] in ("placement", "elimination")
+    tampered = [row[:] for row in original]
+    tampered[0][0] = 0  # Erased original clue 5
+    h_tamper = he.get_next_hint(tampered, original)
+    _assert_valid_hint_schema(h_tamper)
+    assert h_tamper["move_kind"] == "conflict" and h_tamper["strategy_id"] == "clue_mismatch"
+    assert h_tamper["expected_completion"]["clear_cells"] == [[0, 0]]
+
+    # Non-unique board with a 0-candidate empty cell (dead end via user removals) must return mistake, not extreme
+    sparse = _empty_board()
+    sparse[0][0] = 1
+    removals = [[[] for _ in range(9)] for _ in range(9)]
+    removals[0][1] = [2, 3, 4, 5, 6, 7, 8, 9]
+    h_dead = he.get_next_hint(sparse, sparse, manual_removals=removals)
+    _assert_valid_hint_schema(h_dead)
+    assert h_dead["move_kind"] == "mistake" and h_dead["strategy_id"] == "missing_candidate"
+
+    # Adversarial 45-cell dense bi-value board with no XY-Chain must finish well under 0.1s
+    dense_map: Dict[Cell, Set[int]] = {}
+    for r in range(5):
+        for c in range(9):
+            dense_map[(r, c)] = {1, 2} if (r + c) % 2 == 0 else {2, 3}
+    b_dense, c_dense = _make_board_and_cands(dense_map)
+    t0 = time.perf_counter()
+    he._find_xy_chain(b_dense, c_dense)
+    dt = time.perf_counter() - t0
+    assert dt < 0.15, f"Dense bi-value _find_xy_chain took too long: {dt:.3f}s"
 
 
 def run_all_tests() -> None:
@@ -1018,6 +1131,8 @@ def run_all_tests() -> None:
         test_known_tough_puzzles_soundness,
         test_generated_games_soundness_and_speed,
         test_pencil_marks_respected_by_get_next_hint,
+        test_ur_partial_roof_and_hidden_single_mixed_prose,
+        test_clue_mismatch_dead_end_and_xy_chain_dos_guard,
     ]
     for fn in tests:
         fn()

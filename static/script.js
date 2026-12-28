@@ -115,6 +115,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let pencilMarks = [];
     let manualRemovals = [];
     let selectedCell = null;
+    let lastCellCoords = { r: 0, c: 0 };
     let pencilMode = false;
     let hintsLoaded = false;
     let errorCheckMode = true;
@@ -152,7 +153,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function getModalFocusableElements(modal) {
         return Array.from(
-            modal.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+            modal.querySelectorAll(
+                'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+            )
         ).filter(el => !el.hidden && el.offsetParent !== null);
     }
 
@@ -229,6 +232,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (statusElement.textContent === 'Loading...') {
                 setStatusMessage('');
             }
+            resumeTimer();
         }
     }
 
@@ -398,6 +402,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function statesEqual(a, b) {
         if (!a || !b) return false;
+        if (Boolean(a.hintsLoaded) !== Boolean(b.hintsLoaded)) return false;
         for (let r = 0; r < GRID_SIZE; r++) {
             for (let c = 0; c < GRID_SIZE; c++) {
                 if (a.board[r][c] !== b.board[r][c]) return false;
@@ -458,6 +463,30 @@ document.addEventListener('DOMContentLoaded', () => {
         );
     }
 
+    function isCompleteValidSolution(grid) {
+        for (let r = 0; r < GRID_SIZE; r++) {
+            const rowSet = new Set(grid[r]);
+            if (rowSet.size !== GRID_SIZE) return false;
+        }
+        for (let c = 0; c < GRID_SIZE; c++) {
+            const colSet = new Set();
+            for (let r = 0; r < GRID_SIZE; r++) colSet.add(grid[r][c]);
+            if (colSet.size !== GRID_SIZE) return false;
+        }
+        for (let br = 0; br < GRID_SIZE; br += 3) {
+            for (let bc = 0; bc < GRID_SIZE; bc += 3) {
+                const boxSet = new Set();
+                for (let dr = 0; dr < 3; dr++) {
+                    for (let dc = 0; dc < 3; dc++) {
+                        boxSet.add(grid[br + dr][bc + dc]);
+                    }
+                }
+                if (boxSet.size !== GRID_SIZE) return false;
+            }
+        }
+        return true;
+    }
+
     function restoreSavedGame() {
         const raw = safeStorageGet(SAVED_GAME_KEY);
         if (!raw) return false;
@@ -468,11 +497,23 @@ document.addEventListener('DOMContentLoaded', () => {
                 !isValidGrid(saved.board, 0, 9) ||
                 !isValidGrid(saved.originalBoard, 0, 9) ||
                 !isValidGrid(saved.solution, 1, 9) ||
+                !isCompleteValidSolution(saved.solution) ||
                 !isValidMarksGrid(saved.pencilMarks) ||
                 !isValidMarksGrid(saved.manualRemovals)
             ) {
                 safeStorageRemove(SAVED_GAME_KEY);
                 return false;
+            }
+
+            // Ensure every original given clue matches both board and solution
+            for (let r = 0; r < GRID_SIZE; r++) {
+                for (let c = 0; c < GRID_SIZE; c++) {
+                    const orig = saved.originalBoard[r][c];
+                    if (orig !== 0 && (saved.board[r][c] !== orig || saved.solution[r][c] !== orig)) {
+                        safeStorageRemove(SAVED_GAME_KEY);
+                        return false;
+                    }
+                }
             }
 
             // Do not resume an already-solved board
@@ -493,13 +534,16 @@ document.addEventListener('DOMContentLoaded', () => {
             hintsLoaded = Boolean(saved.hintsLoaded);
             isSolved = false;
             selectedCell = null;
+            lastCellCoords = { r: 0, c: 0 };
             errorCells = [];
             resetHistory();
             updateConflicts();
             drawBoard();
             saveState();
             setPencilMode(false, true);
-            startTimer(Number(saved.elapsedMs) || 0);
+            const rawElapsed = Number(saved.elapsedMs);
+            const safeElapsed = Number.isFinite(rawElapsed) && rawElapsed >= 0 ? rawElapsed : 0;
+            startTimer(safeElapsed);
             updateControlsDisabledState();
             setStatusMessage('Resumed unfinished game.', 'info');
             return true;
@@ -574,20 +618,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else if (board[r][c] !== 0) {
                     n = board[r][c] + 9;
                 } else {
+                    const peerMask = computePeerCandidateMask(r, c, false);
+                    const filteredMask = computePeerCandidateMask(r, c, true);
                     let mask = 0;
                     const marks = pencilMarks[r][c];
-                    if (marks.size === 0) {
-                        // Compute peer-legal candidates; guard mask === 0 because 0 + 18 = 18 collides with user digit 9
-                        mask = computePeerCandidateMask(r, c, true)
-                            || computePeerCandidateMask(r, c, false)
-                            || 511;
-                    } else {
+                    if (hintsLoaded && marks.size > 0) {
                         for (let k = 1; k <= 9; k++) {
                             if (marks.has(k)) {
                                 mask |= (1 << (k - 1));
                             }
                         }
-                        if (mask === 0) mask = 511;
+                        mask &= peerMask;
+                    }
+                    if (mask === 0) {
+                        // Guard mask === 0 because 0 + 18 = 18 collides with user digit 9
+                        mask = filteredMask || peerMask || 511;
                     }
                     n = mask + 18;
                 }
@@ -618,7 +663,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function shouldOfferShowCandidates(hintData) {
-        if (!hintData || !hintData.needs_pencil_marks || !isGameActive()) return false;
+        if (!hintData || !isGameActive()) return false;
+        if (hintData.strategy_id === 'missing_candidate') return true;
+        if (!hintData.needs_pencil_marks) return false;
         const stages = hintData.stages || [];
         const finalStage = stages[stages.length - 1];
         const hl = finalStage && finalStage.highlights ? finalStage.highlights : {};
@@ -667,7 +714,9 @@ document.addEventListener('DOMContentLoaded', () => {
     async function requestNextMoveHint() {
         if (!isGameActive() || isSolved || isLoading) return;
         setLoading(true);
-        const marksAsArrays = pencilMarks.map(row => row.map(s => Array.from(s)));
+        const marksAsArrays = hintsLoaded
+            ? pencilMarks.map(row => row.map(s => Array.from(s)))
+            : Array.from({ length: GRID_SIZE }, () => Array.from({ length: GRID_SIZE }, () => []));
         const removalsAsArrays = manualRemovals.map(row => row.map(s => Array.from(s)));
         const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
         try {
@@ -719,8 +768,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const selectedNum = (selectedRow !== -1 && selectedCol !== -1)
             ? (board[selectedRow][selectedCol] || originalBoard[selectedRow][selectedCol])
             : 0;
-        const tabRow = selectedRow !== -1 ? selectedRow : 0;
-        const tabCol = selectedCol !== -1 ? selectedCol : 0;
+        const tabRow = selectedRow !== -1 ? selectedRow : lastCellCoords.r;
+        const tabCol = selectedCol !== -1 ? selectedCol : lastCellCoords.c;
 
         const errorSet = new Set(errorCells.map(([r, c]) => `${r},${c}`));
         const conflictSet = new Set(conflictCells.map(([r, c]) => `${r},${c}`));
@@ -887,6 +936,12 @@ document.addEventListener('DOMContentLoaded', () => {
     function selectCell(cell, shouldFocus = false) {
         if (!isGameActive() || isLoading) return;
         selectedCell = cell;
+        if (cell) {
+            lastCellCoords = {
+                r: parseInt(cell.dataset.row, 10),
+                c: parseInt(cell.dataset.col, 10),
+            };
+        }
         drawBoard();
         if (shouldFocus && cell && document.activeElement !== cell) {
             cell.focus({ preventScroll: true });
@@ -905,8 +960,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function newGame(difficulty) {
-        const hadActiveGame = isGameActive();
-        const wasSolved = isSolved;
+        if (isLoading) return;
         clearDifficultyError();
         closeModal(difficultyModal);
         pauseTimer();
@@ -926,6 +980,7 @@ document.addEventListener('DOMContentLoaded', () => {
             originalBoard = data.original_board;
             solution = data.solution;
             selectedCell = null;
+            lastCellCoords = { r: 0, c: 0 };
             errorCells = [];
             conflictCells = [];
             isSolved = false;
@@ -946,9 +1001,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? 'Request timed out. Please try again.'
                 : (error.message || 'Unknown error');
             const message = `Failed to start new game: ${reason}`;
-            if (hadActiveGame && !wasSolved) {
-                resumeTimer();
-            }
             if (!isGameActive()) {
                 showDifficultyError(message);
                 setStatusMessage('');
@@ -987,6 +1039,7 @@ document.addEventListener('DOMContentLoaded', () => {
         initManualRemovals();
         resetHistory();
         selectedCell = null;
+        lastCellCoords = { r: 0, c: 0 };
         errorCells = [];
         conflictCells = [];
         isSolved = false;
@@ -999,12 +1052,18 @@ document.addEventListener('DOMContentLoaded', () => {
         setStatusMessage('Game restarted.', 'info');
     }
 
+    function isTargetedByActiveHintElimination(r, c, digit) {
+        const elims = activeHint && activeHint.expected_completion && activeHint.expected_completion.eliminations;
+        if (!Array.isArray(elims)) return false;
+        return elims.some(e => e.cell[0] === r && e.cell[1] === c && Array.isArray(e.digits) && e.digits.includes(digit));
+    }
+
     function togglePencilMark(r, c, value) {
         if (pencilMarks[r][c].has(value)) {
             pencilMarks[r][c].delete(value);
-            if (hintsLoaded) {
+            if (hintsLoaded || pencilMarks[r][c].size > 0 || isTargetedByActiveHintElimination(r, c, value)) {
                 manualRemovals[r][c].add(value);
-            } else if (pencilMarks[r][c].size === 0) {
+            } else {
                 manualRemovals[r][c].clear();
             }
         } else {
@@ -1147,6 +1206,48 @@ document.addEventListener('DOMContentLoaded', () => {
         return true;
     }
 
+    function hasCellPeerConflict(row, col) {
+        const val = board[row][col] || originalBoard[row][col];
+        if (!val) return false;
+        for (let i = 0; i < GRID_SIZE; i++) {
+            if (i !== col && (board[row][i] || originalBoard[row][i]) === val) return true;
+            if (i !== row && (board[i][col] || originalBoard[i][col]) === val) return true;
+        }
+        const startRow = Math.floor(row / 3) * 3;
+        const startCol = Math.floor(col / 3) * 3;
+        for (let rr = startRow; rr < startRow + 3; rr++) {
+            for (let cc = startCol; cc < startCol + 3; cc++) {
+                if ((rr !== row || cc !== col) && (board[rr][cc] || originalBoard[rr][cc]) === val) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function restorePeerPencilMarks(row, col, prevVal) {
+        const bit = 1 << (prevVal - 1);
+        const maybeRestore = (pr, pc) => {
+            if (pr === row && pc === col) return;
+            if (board[pr][pc] !== 0 || originalBoard[pr][pc] !== 0) return;
+            if (manualRemovals[pr][pc].has(prevVal)) return;
+            if ((computePeerCandidateMask(pr, pc, false) & bit) !== 0) {
+                pencilMarks[pr][pc].add(prevVal);
+            }
+        };
+        for (let i = 0; i < GRID_SIZE; i++) {
+            maybeRestore(row, i);
+            maybeRestore(i, col);
+        }
+        const startRow = Math.floor(row / 3) * 3;
+        const startCol = Math.floor(col / 3) * 3;
+        for (let pr = startRow; pr < startRow + 3; pr++) {
+            for (let pc = startCol; pc < startCol + 3; pc++) {
+                maybeRestore(pr, pc);
+            }
+        }
+    }
+
     function handleCellInput(value, isBackspace = false) {
         if (!selectedCell || !isGameActive() || isSolved || isLoading) return;
         const r = parseInt(selectedCell.dataset.row, 10);
@@ -1179,6 +1280,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if (autoUpdatePencilEntries && board[r][c] !== 0) {
             updatePencilMarks(r, c, board[r][c]);
         }
+        if (prevBoardVal !== 0 && prevBoardVal !== board[r][c] && hintsLoaded && autoUpdatePencilEntries) {
+            restorePeerPencilMarks(r, c, prevBoardVal);
+        }
+
+        updateConflicts();
 
         // Check whether the user completed or moved past the active hint
         if (activeHint) {
@@ -1195,24 +1301,45 @@ document.addEventListener('DOMContentLoaded', () => {
                 eliminations.every(e => {
                     const [er, ec] = e.cell;
                     return board[er][ec] !== 0 || e.digits.every(
-                        d => !pencilMarks[er][ec].has(d) && (manualRemovals[er][ec].has(d) || pencilMarks[er][ec].size > 0)
+                        d => manualRemovals[er][ec].has(d) || (hintsLoaded && !pencilMarks[er][ec].has(d))
                     );
                 })
             ) {
                 clearActiveHint(false);
                 setStatusMessage('Nice! Candidate elimination complete.', 'success');
-            } else if (
-                clearCells.length > 0 &&
-                clearCells.some(([cr, cc]) => board[cr][cc] === 0 || (solution[cr] && board[cr][cc] === solution[cr][cc]))
-            ) {
-                clearActiveHint(false);
-                setStatusMessage('Board issue cleared.', 'info');
-            } else if (board[r][c] !== prevBoardVal) {
-                clearActiveHint(false);
+            } else {
+                let issueCleared = false;
+                if (clearCells.length > 0) {
+                    if (activeHint.strategy_id === 'missing_candidate') {
+                        issueCleared = clearCells.every(([cr, cc]) => {
+                            const sol = solution[cr] && solution[cr][cc];
+                            return (sol && board[cr][cc] === sol) ||
+                                (isBackspace && r === cr && c === cc) ||
+                                (sol && !manualRemovals[cr][cc].has(sol) && (!hintsLoaded || pencilMarks[cr][cc].has(sol)));
+                        });
+                    } else if (activeHint.strategy_id === 'rule_conflict') {
+                        const stage2 = activeHint.stages && activeHint.stages[1];
+                        const dupCells = (stage2 && stage2.highlights && stage2.highlights.pattern_cells) || clearCells;
+                        issueCleared = dupCells.length > 0 && !dupCells.some(([dr, dc]) => hasCellPeerConflict(dr, dc));
+                    } else {
+                        issueCleared = clearCells.every(
+                            ([cr, cc]) => board[cr][cc] === 0 || (solution[cr] && board[cr][cc] === solution[cr][cc])
+                        );
+                    }
+                }
+                if (issueCleared) {
+                    clearActiveHint(false);
+                    setStatusMessage('Board issue cleared.', 'info');
+                } else if (board[r][c] !== prevBoardVal && !clearCells.some(([cr, cc]) => cr === r && cc === c)) {
+                    clearActiveHint(false);
+                }
+            }
+
+            if (activeHint) {
+                hintShowCandidatesBtn.hidden = !shouldOfferShowCandidates(activeHint);
             }
         }
 
-        updateConflicts();
         drawBoard();
         saveState();
 
@@ -1355,7 +1482,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             if (!isLoading && selectedCell) {
+                const prevCell = selectedCell;
                 selectedCell = null;
+                if (document.activeElement === prevCell) {
+                    prevCell.blur();
+                }
                 drawBoard();
             }
             return;
@@ -1409,25 +1540,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Arrow Key Grid Navigation
         if (isGameActive()) {
-            let r = selectedCell ? parseInt(selectedCell.dataset.row, 10) : 0;
-            let c = selectedCell ? parseInt(selectedCell.dataset.col, 10) : 0;
+            let r = selectedCell ? parseInt(selectedCell.dataset.row, 10) : lastCellCoords.r;
+            let c = selectedCell ? parseInt(selectedCell.dataset.col, 10) : lastCellCoords.c;
             let moved = false;
 
             switch (e.key) {
                 case 'ArrowUp':
-                    r = selectedCell ? Math.max(0, r - 1) : 0;
+                    r = selectedCell ? Math.max(0, r - 1) : lastCellCoords.r;
                     moved = true;
                     break;
                 case 'ArrowDown':
-                    r = selectedCell ? Math.min(GRID_SIZE - 1, r + 1) : 0;
+                    r = selectedCell ? Math.min(GRID_SIZE - 1, r + 1) : lastCellCoords.r;
                     moved = true;
                     break;
                 case 'ArrowLeft':
-                    c = selectedCell ? Math.max(0, c - 1) : 0;
+                    c = selectedCell ? Math.max(0, c - 1) : lastCellCoords.c;
                     moved = true;
                     break;
                 case 'ArrowRight':
-                    c = selectedCell ? Math.min(GRID_SIZE - 1, c + 1) : 0;
+                    c = selectedCell ? Math.min(GRID_SIZE - 1, c + 1) : lastCellCoords.c;
                     moved = true;
                     break;
             }
@@ -1543,7 +1674,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
     hintShowCandidatesBtn.addEventListener('click', () => {
-        if (!isLoading) getHints({ preserveActiveHint: true });
+        if (isLoading) return;
+        if (activeHint && activeHint.strategy_id === 'missing_candidate') {
+            const clearCells = (activeHint.expected_completion && activeHint.expected_completion.clear_cells) || [];
+            clearCells.forEach(([cr, cc]) => manualRemovals[cr][cc].clear());
+            getHints({ preserveActiveHint: false });
+            return;
+        }
+        getHints({ preserveActiveHint: true });
     });
     hintOpenWikiBtn.addEventListener('click', () => openInSudokuWiki());
     checkSolutionBtn.addEventListener('click', () => { if (!isLoading) checkSolution(false); });
