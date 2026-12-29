@@ -371,67 +371,54 @@ async function runBrowserTests({ url, timeoutMs }) {
             'settings modal closed via Escape'
         );
 
-        // Portrait viewport check while LH mode is active
-        await sendPage('Emulation.setDeviceMetricsOverride', {
-            width: 390,
-            height: 844,
-            deviceScaleFactor: 2,
-            mobile: true,
-        });
-        await sleep(150);
-        const portraitRects = await evalJS(`(() => {
-            const board = document.getElementById('board-wrapper').getBoundingClientRect();
-            const sidebar = document.getElementById('controls-sidebar').getBoundingClientRect();
-            return {
-                boardBottom: board.bottom,
-                sidebarTop: sidebar.top,
-                scrollW: document.documentElement.scrollWidth,
-                innerW: window.innerWidth,
-            };
-        })()`);
-        assert(
-            portraitRects.sidebarTop >= portraitRects.boardBottom - 2,
-            `Portrait expected stacked layout even in LH mode: board.bottom=${portraitRects.boardBottom}, sidebar.top=${portraitRects.sidebarTop}`
-        );
-        assert(
-            portraitRects.scrollW <= portraitRects.innerW + 2,
-            `Portrait horizontal overflow: scrollW=${portraitRects.scrollW}, innerW=${portraitRects.innerW}`
-        );
-
-        // Tablet Portrait viewport check (Kindle Fire HD 10: 815x1132 CSS px) while LH mode is active
-        await sendPage('Emulation.setDeviceMetricsOverride', {
-            width: 815,
-            height: 1132,
-            deviceScaleFactor: 1.5,
-            mobile: true,
-        });
-        await sleep(150);
-        const tabletPortraitRects = await evalJS(`(() => {
-            const board = document.getElementById('board-wrapper').getBoundingClientRect();
-            const sidebar = document.getElementById('controls-sidebar').getBoundingClientRect();
-            const palette = document.getElementById('number-palette').getBoundingClientRect();
-            return {
-                boardWidth: Math.round(board.width),
-                boardBottom: board.bottom,
-                sidebarTop: sidebar.top,
-                paletteBottom: palette.bottom,
-                scrollW: document.documentElement.scrollWidth,
-                innerW: window.innerWidth,
-                innerH: window.innerHeight,
-            };
-        })()`);
-        assert(
-            tabletPortraitRects.sidebarTop >= tabletPortraitRects.boardBottom - 2,
-            `Tablet portrait expected stacked layout even in LH mode: board.bottom=${tabletPortraitRects.boardBottom}, sidebar.top=${tabletPortraitRects.sidebarTop}`
-        );
-        assert(
-            tabletPortraitRects.scrollW <= tabletPortraitRects.innerW + 2,
-            `Tablet portrait horizontal overflow: scrollW=${tabletPortraitRects.scrollW}, innerW=${tabletPortraitRects.innerW}`
-        );
-        assert(
-            tabletPortraitRects.paletteBottom <= tabletPortraitRects.innerH + 2,
-            `Tablet portrait vertical overflow: palette.bottom=${tabletPortraitRects.paletteBottom}, innerH=${tabletPortraitRects.innerH}`
-        );
+        // Real-device Chrome svh portrait viewport checks while LH mode is active:
+        // Pixel 10 Pro XL (412x750, 448x750) and Kindle Fire HD 10 (800x1110, 800x1065)
+        const portraitViewports = [
+            { label: 'Pixel 10 Pro XL (412x750)', width: 412, height: 750, deviceScaleFactor: 3, mobile: true },
+            { label: 'Pixel 10 Pro XL (448x750)', width: 448, height: 750, deviceScaleFactor: 3, mobile: true },
+            { label: 'Kindle HD 10 (800x1110)', width: 800, height: 1110, deviceScaleFactor: 1.5, mobile: true },
+            { label: 'Kindle HD 10 (800x1065)', width: 800, height: 1065, deviceScaleFactor: 1.5, mobile: true },
+        ];
+        let kindleBoardWidth = 0;
+        for (const vp of portraitViewports) {
+            await sendPage('Emulation.setDeviceMetricsOverride', {
+                width: vp.width,
+                height: vp.height,
+                deviceScaleFactor: vp.deviceScaleFactor,
+                mobile: vp.mobile,
+            });
+            await sleep(150);
+            const rects = await evalJS(`(() => {
+                const board = document.getElementById('board-wrapper').getBoundingClientRect();
+                const sidebar = document.getElementById('controls-sidebar').getBoundingClientRect();
+                const palette = document.getElementById('number-palette').getBoundingClientRect();
+                return {
+                    boardWidth: Math.round(board.width),
+                    boardBottom: board.bottom,
+                    sidebarTop: sidebar.top,
+                    paletteBottom: palette.bottom,
+                    scrollW: document.documentElement.scrollWidth,
+                    scrollH: document.documentElement.scrollHeight,
+                    innerW: window.innerWidth,
+                    innerH: window.innerHeight,
+                };
+            })()`);
+            assert(
+                rects.sidebarTop >= rects.boardBottom - 2,
+                `${vp.label} expected stacked layout even in LH mode: board.bottom=${rects.boardBottom}, sidebar.top=${rects.sidebarTop}`
+            );
+            assert(
+                rects.scrollW <= rects.innerW + 1,
+                `${vp.label} horizontal overflow: scrollW=${rects.scrollW}, innerW=${rects.innerW}`
+            );
+            assert(
+                rects.scrollH <= rects.innerH + 1,
+                `${vp.label} vertical overflow: scrollH=${rects.scrollH}, innerH=${rects.innerH}, palette.bottom=${rects.paletteBottom}`
+            );
+            if (vp.width === 800 && vp.height === 1110) {
+                kindleBoardWidth = rects.boardWidth;
+            }
+        }
 
         // Restore desktop landscape viewport
         await sendPage('Emulation.setDeviceMetricsOverride', {
@@ -441,7 +428,7 @@ async function runBrowserTests({ url, timeoutMs }) {
             mobile: false,
         });
         await sleep(100);
-        console.log(`PASS [Browser] Responsive geometry: Tall Landscape RH -> LH swap, Phone Portrait, & Tablet Portrait (board=${tabletPortraitRects.boardWidth}px)`);
+        console.log(`PASS [Browser] Responsive geometry: Tall Landscape RH -> LH swap, Pixel 10 Pro XL & Kindle HD 10 svh Portrait (board=${kindleBoardWidth}px)`);
 
         // 3. Theme toggle, Auto-fill Pencil Marks (H), Pen Input, Undo, Redo, Clear
         const themeAfter = await evalJS(`(() => {
@@ -507,9 +494,17 @@ async function runBrowserTests({ url, timeoutMs }) {
         })()`);
         const afterClear = await evalJS(`(() => {
             const cell = document.querySelector('.cell[data-row="${targetInput.row}"][data-col="${targetInput.col}"]');
-            return { isUser: cell.classList.contains('user-entered'), text: cell.textContent.trim() };
+            const hasPencilGrid = cell.querySelector('.pencil-grid') !== null;
+            return {
+                isUser: cell.classList.contains('user-entered'),
+                hasPencilGrid,
+                text: cell.textContent.trim(),
+            };
         })()`);
-        assert(!afterClear.isUser && afterClear.text === '', `Backspace clear failed: ${JSON.stringify(afterClear)}`);
+        assert(
+            !afterClear.isUser && (afterClear.hasPencilGrid || afterClear.text === ''),
+            `Backspace clear failed: ${JSON.stringify(afterClear)}`
+        );
         console.log('PASS [Browser] Theme toggle, Auto-fill pencil marks (H), Pen input, Undo, Redo, Clear');
 
         // 4. Next Move Hint Coach: 3-stage walkthrough, non-blocking layout, zero auto-play, Escape dismiss
@@ -555,6 +550,43 @@ async function runBrowserTests({ url, timeoutMs }) {
         assert(stage3.title.includes('Step 3 of 3'), `Expected Step 3 of 3, got ${stage3.title}`);
         assert(stage3.highlighted > 0, 'Expected board cell highlights at Step 3 of 3');
         assert(stage3.snap === boardSnapshotBefore, 'Hint coach unexpectedly mutated board values (auto-played a move)!');
+
+        // Verify Hint-open portrait layout stays within viewport without scrolling on Kindle & Pixel
+        for (const vp of [
+            { label: 'Kindle HD 10 + Hint (800x1110)', width: 800, height: 1110, deviceScaleFactor: 1.5, mobile: true },
+            { label: 'Pixel 10 Pro XL + Hint (412x750)', width: 412, height: 750, deviceScaleFactor: 3, mobile: true },
+        ]) {
+            await sendPage('Emulation.setDeviceMetricsOverride', {
+                width: vp.width,
+                height: vp.height,
+                deviceScaleFactor: vp.deviceScaleFactor,
+                mobile: vp.mobile,
+            });
+            await sleep(150);
+            const hintVp = await evalJS(`(() => ({
+                scrollW: document.documentElement.scrollWidth,
+                scrollH: document.documentElement.scrollHeight,
+                innerW: window.innerWidth,
+                innerH: window.innerHeight,
+            }))()`);
+            assert(
+                hintVp.scrollW <= hintVp.innerW + 1,
+                `${vp.label} horizontal overflow: scrollW=${hintVp.scrollW}, innerW=${hintVp.innerW}`
+            );
+            assert(
+                hintVp.scrollH <= hintVp.innerH + 1,
+                `${vp.label} vertical overflow: scrollH=${hintVp.scrollH}, innerH=${hintVp.innerH}`
+            );
+        }
+
+        // Restore desktop landscape viewport before Escape dismiss
+        await sendPage('Emulation.setDeviceMetricsOverride', {
+            width: 1280,
+            height: 800,
+            deviceScaleFactor: 1,
+            mobile: false,
+        });
+        await sleep(100);
 
         // Dismiss Hint with Escape
         await evalJS(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);

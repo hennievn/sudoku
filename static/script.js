@@ -164,7 +164,13 @@ document.addEventListener('DOMContentLoaded', () => {
             difficultyModalCloseBtn.hidden = !isGameActive();
         }
         const active = document.activeElement;
-        if (!isAnyModalOpen() && active && !allModals.some(m => m.contains(active))) {
+        if (
+            !isAnyModalOpen() &&
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            !allModals.some(m => m.contains(active))
+        ) {
             lastFocusedElement = active;
         }
         modal.style.display = 'flex';
@@ -181,9 +187,15 @@ document.addEventListener('DOMContentLoaded', () => {
         if (modal.style.display === 'none') return;
         modal.style.display = 'none';
         if (!isAnyModalOpen()) {
-            const target = (lastFocusedElement && document.contains(lastFocusedElement))
+            const canRestore =
+                lastFocusedElement &&
+                document.contains(lastFocusedElement) &&
+                !lastFocusedElement.disabled &&
+                !lastFocusedElement.hidden &&
+                lastFocusedElement.offsetParent !== null;
+            const target = canRestore
                 ? lastFocusedElement
-                : (selectedCell || cellElements[0][0]);
+                : (isSolved ? newGameBtn : (selectedCell || cellElements[0][0]));
             lastFocusedElement = null;
             if (target && typeof target.focus === 'function') {
                 target.focus({ preventScroll: true });
@@ -674,7 +686,20 @@ document.addEventListener('DOMContentLoaded', () => {
             ...(hl.pattern_cells || []),
             ...(hl.target_cells || []),
         ];
-        return cellsToCheck.some(([r, c]) => board[r][c] === 0 && pencilMarks[r][c].size === 0);
+        if (cellsToCheck.some(([r, c]) => board[r][c] === 0 && pencilMarks[r][c].size === 0)) {
+            return true;
+        }
+        const candEntries = [
+            ...(hl.keep_candidates || []),
+            ...(hl.eliminate_candidates || []),
+        ];
+        return candEntries.some(entry => {
+            if (!entry || !Array.isArray(entry.cell) || !Array.isArray(entry.digits)) return false;
+            const [r, c] = entry.cell;
+            return board[r][c] === 0 && entry.digits.some(
+                d => !pencilMarks[r][c].has(d) && !manualRemovals[r][c].has(d)
+            );
+        });
     }
 
     function renderActiveHint() {
@@ -690,7 +715,10 @@ document.addEventListener('DOMContentLoaded', () => {
         hintTierBadgeEl.textContent = activeHint.tier || '';
         hintTierBadgeEl.hidden = !activeHint.tier;
 
-        if (activeHint.wiki_url) {
+        if (activeHint.move_kind === 'extreme_fallback') {
+            hintWikiLinkEl.href = `https://www.sudokuwiki.org/sudoku.htm?bd=${generateSudokuString()}`;
+            hintWikiLinkEl.hidden = false;
+        } else if (activeHint.wiki_url) {
             hintWikiLinkEl.href = activeHint.wiki_url;
             hintWikiLinkEl.hidden = false;
         } else {
@@ -967,11 +995,13 @@ document.addEventListener('DOMContentLoaded', () => {
         setLoading(true);
         setStatusMessage(`Generating ${difficulty} puzzle...`, 'info');
 
+        let reopenDifficultyModal = false;
         const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
         try {
             const response = await fetch(`/api/new-game?difficulty=${encodeURIComponent(difficulty)}`, { signal });
             if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
+                const errorData = await response.json().catch(() => ({ detail: response.statusText }));
+                throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
             }
             const data = await response.json();
 
@@ -1004,13 +1034,16 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!isGameActive()) {
                 showDifficultyError(message);
                 setStatusMessage('');
-                openModal(difficultyModal);
+                reopenDifficultyModal = true;
             } else {
                 setStatusMessage(message, 'error');
             }
         } finally {
             cleanup();
             setLoading(false);
+            if (reopenDifficultyModal) {
+                openModal(difficultyModal);
+            }
         }
     }
 
@@ -1061,10 +1094,8 @@ document.addEventListener('DOMContentLoaded', () => {
     function togglePencilMark(r, c, value) {
         if (pencilMarks[r][c].has(value)) {
             pencilMarks[r][c].delete(value);
-            if (hintsLoaded || pencilMarks[r][c].size > 0 || isTargetedByActiveHintElimination(r, c, value)) {
+            if (hintsLoaded || isTargetedByActiveHintElimination(r, c, value)) {
                 manualRemovals[r][c].add(value);
-            } else {
-                manualRemovals[r][c].clear();
             }
         } else {
             pencilMarks[r][c].add(value);
@@ -1074,11 +1105,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function getHints({ preserveActiveHint = false } = {}) {
         if (!isGameActive() || isSolved || isLoading) return;
-        if (!preserveActiveHint) {
+        const restoreCells = (
+            !preserveActiveHint &&
+            activeHint &&
+            activeHint.strategy_id === 'missing_candidate' &&
+            activeHint.expected_completion &&
+            Array.isArray(activeHint.expected_completion.clear_cells)
+        )
+            ? activeHint.expected_completion.clear_cells.map(([cr, cc]) => [cr, cc])
+            : [];
+        const restoreCellSet = new Set(restoreCells.map(([cr, cc]) => `${cr},${cc}`));
+        if (!preserveActiveHint && restoreCells.length === 0) {
             clearActiveHint(false);
         }
         setLoading(true);
-        const removalsAsArrays = manualRemovals.map(row => row.map(s => Array.from(s)));
+        const removalsAsArrays = manualRemovals.map((row, r) =>
+            row.map((s, c) => (restoreCellSet.has(`${r},${c}`) ? [] : Array.from(s)))
+        );
         const { signal, cleanup } = createTimeoutSignal(FETCH_TIMEOUT_MS);
         try {
             const response = await fetch('/api/get-hints', {
@@ -1099,6 +1142,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!data || !data.hints || !Array.isArray(data.hints)) {
                 throw new Error('Invalid hints data received from server.');
             }
+
+            restoreCells.forEach(([cr, cc]) => manualRemovals[cr][cc].clear());
 
             let hasDeadEndCell = false;
             for (let r = 0; r < GRID_SIZE; r++) {
@@ -1121,6 +1166,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             hintsLoaded = true;
+            if (!preserveActiveHint) {
+                clearActiveHint(false);
+            }
             if (preserveActiveHint && activeHint) {
                 renderActiveHint();
             } else {
@@ -1260,6 +1308,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const prevBoardVal = board[r][c];
+        // Ignore no-op inputs so error highlights and status messages aren't cleared unnecessarily
+        if (
+            (isBackspace && prevBoardVal === 0 && pencilMarks[r][c].size === 0 && manualRemovals[r][c].size === 0) ||
+            (!isBackspace && !pencilMode && prevBoardVal === value)
+        ) {
+            return;
+        }
         if (errorCells.length > 0 || statusElement.classList.contains('error')) {
             setStatusMessage('');
         }
@@ -1282,6 +1337,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (prevBoardVal !== 0 && prevBoardVal !== board[r][c] && hintsLoaded && autoUpdatePencilEntries) {
             restorePeerPencilMarks(r, c, prevBoardVal);
+            if (board[r][c] === 0) {
+                const mask = computePeerCandidateMask(r, c, false);
+                for (let d = 1; d <= 9; d++) {
+                    if ((mask & (1 << (d - 1))) !== 0) {
+                        pencilMarks[r][c].add(d);
+                    }
+                }
+            }
         }
 
         updateConflicts();
@@ -1300,8 +1363,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 eliminations.length > 0 &&
                 eliminations.every(e => {
                     const [er, ec] = e.cell;
-                    return board[er][ec] !== 0 || e.digits.every(
-                        d => manualRemovals[er][ec].has(d) || (hintsLoaded && !pencilMarks[er][ec].has(d))
+                    const placedVal = board[er][ec];
+                    if (placedVal !== 0) {
+                        return !e.digits.includes(placedVal) &&
+                            (!solution[er] || !solution[er][ec] || placedVal === solution[er][ec]);
+                    }
+                    return e.digits.every(
+                        d => manualRemovals[er][ec].has(d) ||
+                            (hintsLoaded && pencilMarks[er][ec].size > 0 && !pencilMarks[er][ec].has(d))
                     );
                 })
             ) {
@@ -1327,10 +1396,14 @@ document.addEventListener('DOMContentLoaded', () => {
                         );
                     }
                 }
+                const isPartialConflictClear =
+                    activeHint.strategy_id === 'rule_conflict' &&
+                    board[r][c] === 0 &&
+                    clearCells.some(([cr, cc]) => cr === r && cc === c);
                 if (issueCleared) {
                     clearActiveHint(false);
                     setStatusMessage('Board issue cleared.', 'info');
-                } else if (board[r][c] !== prevBoardVal && !clearCells.some(([cr, cc]) => cr === r && cc === c)) {
+                } else if (board[r][c] !== prevBoardVal && !isPartialConflictClear) {
                     clearActiveHint(false);
                 }
             }
@@ -1674,14 +1747,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
     hintShowCandidatesBtn.addEventListener('click', () => {
-        if (isLoading) return;
-        if (activeHint && activeHint.strategy_id === 'missing_candidate') {
-            const clearCells = (activeHint.expected_completion && activeHint.expected_completion.clear_cells) || [];
-            clearCells.forEach(([cr, cc]) => manualRemovals[cr][cc].clear());
-            getHints({ preserveActiveHint: false });
-            return;
+        if (!isLoading) {
+            getHints({ preserveActiveHint: !(activeHint && activeHint.strategy_id === 'missing_candidate') });
         }
-        getHints({ preserveActiveHint: true });
     });
     hintOpenWikiBtn.addEventListener('click', () => openInSudokuWiki());
     checkSolutionBtn.addEventListener('click', () => { if (!isLoading) checkSolution(false); });

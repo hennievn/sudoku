@@ -165,6 +165,13 @@ def check_html_and_static_assets(base_url: str, timeout: float) -> None:
     assert "text/html" in ctype, f"Expected text/html, got {ctype!r}"
     html = raw.decode("utf-8")
 
+    head_status, head_headers, head_raw = http_request(f"{base_url}/", method="HEAD", timeout=timeout)
+    assert head_status == 200, f"HEAD / returned HTTP {head_status}"
+    assert head_raw == b"", f"Expected empty body for HEAD /, got {len(head_raw)} bytes"
+    assert "text/html" in head_headers.get("content-type", ""), (
+        f"Expected text/html on HEAD /, got {head_headers.get('content-type')!r}"
+    )
+
     # Core markup, coordinates, Hint Coach, LH/RH settings, Help, SudokuWiki button
     for marker in (
         'id="sudoku-board"',
@@ -208,7 +215,7 @@ def check_html_and_static_assets(base_url: str, timeout: float) -> None:
     )
     js_text = js_raw.decode("utf-8")
     assert "requestNextMoveHint" in js_text and "landscapeHandedness" in js_text, "JS missing expected hint/LH logic"
-    print(f"PASS [API] HTML, 81-cell grid, A-J/1-9 coords, static assets (v={css_ver}), Cache-Control: no-cache")
+    print(f"PASS [API] HTML (GET & HEAD /), 81-cell grid, A-J/1-9 coords, static assets (v={css_ver}), Cache-Control: no-cache")
 
 
 def check_security_and_validation_boundaries(base_url: str, timeout: float) -> None:
@@ -216,7 +223,7 @@ def check_security_and_validation_boundaries(base_url: str, timeout: float) -> N
         st, _, _ = http_request(f"{base_url}{disabled_path}", timeout=timeout)
         assert st == 404, f"Expected {disabled_path} to return 404 in production, got HTTP {st}"
 
-    # Oversized POST (> 16 KB cap) -> 413
+    # Oversized POST and PUT (> 16 KB cap) -> 413
     oversized_body = b'{"pad":"' + (b"A" * 17000) + b'"}'
     st_big, _, _ = http_request(
         f"{base_url}/api/next-hint",
@@ -226,6 +233,15 @@ def check_security_and_validation_boundaries(base_url: str, timeout: float) -> N
         timeout=timeout,
     )
     assert st_big == 413, f"Expected HTTP 413 on >16KB POST payload, got {st_big}"
+
+    st_big_put, _, _ = http_request(
+        f"{base_url}/api/next-hint",
+        method="PUT",
+        body=oversized_body,
+        headers={"Content-Type": "application/json"},
+        timeout=timeout,
+    )
+    assert st_big_put == 413, f"Expected HTTP 413 on >16KB PUT payload, got {st_big_put}"
 
     # 8x9 malformed board -> 422
     st_dim, _, _ = post_json(
@@ -255,6 +271,31 @@ def check_security_and_validation_boundaries(base_url: str, timeout: float) -> N
     )
     assert st_str == 422, f"Expected HTTP 422 on non-numeric board cell value, got {st_str}"
 
+    # Boolean in board cell (StrictInt rejects bools) -> 422
+    bool_board = [[0] * 9 for _ in range(9)]
+    bool_board[0][0] = True  # type: ignore[assignment]
+    st_bool, _, _ = post_json(
+        f"{base_url}/api/get-hints",
+        {"board": bool_board, "manual_removals": _empty_cands_payload()},
+        timeout=timeout,
+    )
+    assert st_bool == 422, f"Expected HTTP 422 on boolean board cell value, got {st_bool}"
+
+    # Tampered original_board clue (erased in board) -> 422
+    tampered_orig = [[0] * 9 for _ in range(9)]
+    tampered_orig[0][0] = 5
+    st_tamper, _, _ = post_json(
+        f"{base_url}/api/next-hint",
+        {
+            "board": [[0] * 9 for _ in range(9)],
+            "original_board": tampered_orig,
+            "pencil_marks": _empty_cands_payload(),
+            "manual_removals": _empty_cands_payload(),
+        },
+        timeout=timeout,
+    )
+    assert st_tamper == 422, f"Expected HTTP 422 on tampered original_board clue, got {st_tamper}"
+
     # Out-of-range candidate (10) in pencil_marks -> 422
     bad_marks = _empty_cands_payload()
     bad_marks[0][0] = [10]
@@ -269,7 +310,7 @@ def check_security_and_validation_boundaries(base_url: str, timeout: float) -> N
         timeout=timeout,
     )
     assert st_cand == 422, f"Expected HTTP 422 on candidate digit 10, got {st_cand}"
-    print("PASS [API] Security & validation boundaries (/docs 404, >16KB 413, malformed/range/type 422)")
+    print("PASS [API] Security & validation boundaries (/docs 404, >16KB POST/PUT 413, StrictInt/tamper/range/type 422)")
 
 
 # ---------------------------------------------------------------------------

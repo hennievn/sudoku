@@ -435,6 +435,27 @@ def test_bug_plus_one() -> None:
     assert hint["strategy_id"] == "bug_plus_one"
     assert _placements_to_dict(hint) == {(0, 0): 1}
 
+    # Non-BUG negative case: adding bivalue cells where digit 9 appears 4 times in Rows G/H
+    # and Boxes 7/8 leaves Row A / Col 1 / Box 1 untouched, but post-removal is NOT a valid BUG.
+    bad_board, bad_cands = _make_board_and_cands({
+        (0, 0): {1, 2, 3},
+        (0, 1): {1, 2},
+        (0, 3): {1, 3},
+        (1, 0): {1, 3},
+        (1, 3): {1, 3},
+        (3, 0): {1, 2},
+        (3, 1): {1, 2},
+        (6, 4): {9, 7},
+        (6, 5): {9, 7},
+        (6, 7): {9, 8},
+        (6, 8): {9, 8},
+        (7, 4): {9, 7},
+        (7, 5): {9, 7},
+        (7, 7): {9, 8},
+        (7, 8): {9, 8},
+    })
+    assert he._find_bug_plus_one(bad_board, bad_cands, has_unique_solution=True) is None
+
 
 def test_x_wing() -> None:
     # Row-based X-Wing on digit 5 in Rows B & F, Cols 2 & 7 -> eliminates 5 from D2, H7
@@ -1045,6 +1066,8 @@ def test_ur_partial_roof_and_hidden_single_mixed_prose() -> None:
     h4 = he._find_unique_rectangle(board4, cands4, has_unique_solution=True)
     assert h4 is not None and h4["strategy_id"] == "unique_rectangle_4"
     assert _elims_to_dict(h4) == {(1, 0): {7}}
+    assert h4["stages"][2]["highlights"]["pivot_cells"] == [[1, 3]]
+    assert h4["stages"][2]["highlights"]["target_cells"] == [[1, 0]]
 
     # Hidden Single Stage 2 prose when one peer is blocked by a placed digit and another by elimination
     board_hs, cands_hs = _make_board_and_cands({

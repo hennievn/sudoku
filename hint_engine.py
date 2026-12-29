@@ -882,13 +882,6 @@ def _find_bug_plus_one(board: Board, cands: CandsGrid, has_unique_solution: bool
     if len(tri_cells) != 1 or bivalue_count < 4:
         return None
 
-    # Ensure no hidden single exists in any house (strict BUG+1 precondition)
-    for _, _, _, cells in ALL_UNITS:
-        for d in range(1, 10):
-            cnt = sum(1 for r, c in cells if board[r][c] == 0 and d in cands[r][c])
-            if cnt == 1:
-                return None
-
     pr, pc = tri_cells[0]
     pb = box_index(pr, pc)
     matching_digits: List[int] = []
@@ -902,6 +895,17 @@ def _find_bug_plus_one(board: Board, cands: CandsGrid, has_unique_solution: bool
         return None
 
     digit = matching_digits[0]
+    # Enforce exact BUG+1 house multiplicity: removing `digit` from (pr, pc) must leave every
+    # candidate appearing 0 or 2 times across all 27 houses.
+    for _, _, _, cells in ALL_UNITS:
+        for d in range(1, 10):
+            cnt = sum(
+                1
+                for r, c in cells
+                if board[r][c] == 0 and d in cands[r][c] and not (r == pr and c == pc and d == digit)
+            )
+            if cnt not in (0, 2):
+                return None
     return _make_result(
         move_kind="placement",
         strategy_id="bug_plus_one",
@@ -1224,6 +1228,7 @@ def _find_unique_rectangle(board: Board, cands: CandsGrid, has_unique_solution: 
                                                 "text": f"To preserve uniqueness, eliminate {format_elim_summary(elims)}.",
                                                 "highlights": _make_highlights(
                                                     pattern_cells=floor,
+                                                    pivot_cells=[cell for cell in roof if cell not in elims],
                                                     target_cells=list(elims.keys()),
                                                     keep_candidates=keep_map,
                                                     eliminate_candidates=elims,

@@ -57,6 +57,13 @@
     --hint-keep-fg: #ffffff;
     --hint-elim-bg: #c92a2a;
     --hint-elim-fg: #ffffff;
+    --vh: 100vh;
+}
+
+@supports (height: 100svh) {
+    :root {
+        --vh: 100svh;
+    }
 }
 
 .dark-mode {
@@ -132,7 +139,7 @@ body {
     margin: 0;
     padding: 10px;
     min-height: 100vh;
-    min-height: 100dvh;
+    min-height: var(--vh);
     box-sizing: border-box;
     overflow-x: auto;
     overflow-y: auto;
@@ -146,7 +153,7 @@ body {
         "board"
         "controls";
     row-gap: 8px;
-    width: min(100%, 500px);
+    width: min(100%, 475px);
 }
 
 /* Header */
@@ -295,7 +302,7 @@ h1 {
 /* Board & Coordinate Labels */
 #board-wrapper {
     grid-area: board;
-    width: min(100%, clamp(260px, calc(100dvh - 295px), 500px));
+    width: min(100%, clamp(245px, calc(var(--vh) - 340px), 475px));
     margin-inline: auto;
     container-type: inline-size;
     display: grid;
@@ -304,7 +311,7 @@ h1 {
 }
 
 #main-content:has(#hint-panel:not([hidden])) #board-wrapper {
-    width: min(100%, clamp(250px, calc(100dvh - 445px), 500px));
+    width: min(100%, clamp(215px, calc(var(--vh) - 525px), 475px));
 }
 
 .coord-corner {
@@ -707,6 +714,8 @@ h1 {
     margin: 0;
     font-size: 0.9rem;
     line-height: 1.4;
+    max-height: 6.5em;
+    overflow-y: auto;
     color: var(--text-color);
 }
 
@@ -921,9 +930,41 @@ button:focus-visible {
     background-color: var(--status-error-bg-color);
 }
 
+/* Phone Portrait (< 600px width, e.g., Pixel 10 Pro XL):
+   Cap button & hint heights against small viewport height (--vh = 100svh)
+   so the full board, keypad, and status fit without vertical page bounce. */
+@media (orientation: portrait) and (max-width: 599px) {
+    #number-palette {
+        gap: 6px;
+    }
+
+    .palette-number,
+    button.palette-icon {
+        aspect-ratio: auto;
+        min-height: 40px;
+        height: clamp(40px, calc(var(--vh) * 0.056), 50px);
+    }
+
+    .hint-panel {
+        padding: 8px 10px;
+        gap: 4px;
+    }
+
+    .hint-stage-text {
+        font-size: 0.84rem;
+        line-height: 1.32;
+        max-height: 4.5em;
+    }
+
+    .hint-nav-btn {
+        padding: 5px 9px;
+        font-size: 0.8rem;
+    }
+}
+
 /* Tablet Portrait (>= 600px width, e.g., Kindle Fire HD 10 / iPad):
    Expand board & column smoothly while capping keypad row height so extra
-   screen space goes to the playing board without affecting phones (< 600px). */
+   screen space goes to the playing board without overflowing 100svh. */
 @media (orientation: portrait) and (min-width: 600px) {
     body {
         padding: 12px 20px;
@@ -931,11 +972,11 @@ button:focus-visible {
 
     #main-content {
         row-gap: 10px;
-        width: min(100%, clamp(420px, calc(100dvh - 380px), 740px));
+        width: min(100%, clamp(400px, calc(var(--vh) - 415px), 700px));
     }
 
     #main-content:has(#hint-panel:not([hidden])) {
-        width: min(100%, clamp(380px, calc(100dvh - 540px), 620px));
+        width: min(100%, clamp(360px, calc(var(--vh) - 585px), 580px));
     }
 
     #board-wrapper,
@@ -944,13 +985,13 @@ button:focus-visible {
     }
 
     #number-palette {
-        gap: 10px;
+        gap: 8px;
     }
 
     .palette-number,
     button.palette-icon {
         aspect-ratio: auto;
-        height: clamp(48px, 5.4dvh, 64px);
+        height: clamp(46px, calc(var(--vh) * 0.05), 58px);
     }
 
     .palette-number {
@@ -999,13 +1040,13 @@ button:focus-visible {
 /* Tall Landscape (>= 600px height): 3x6 Sidebar Palette */
 @media (orientation: landscape) and (min-width: 640px) and (min-height: 600px) {
     #main-content {
-        grid-template-columns: minmax(0, min(calc(100dvh - 28px), 720px)) clamp(255px, 27vw, 325px);
+        grid-template-columns: minmax(0, min(calc(var(--vh) - 34px), 720px)) clamp(255px, 27vw, 325px);
         column-gap: 24px;
         row-gap: 10px;
     }
 
     body.left-handed #main-content {
-        grid-template-columns: clamp(255px, 27vw, 325px) minmax(0, min(calc(100dvh - 28px), 720px));
+        grid-template-columns: clamp(255px, 27vw, 325px) minmax(0, min(calc(var(--vh) - 34px), 720px));
     }
 
     #number-palette {
@@ -1049,7 +1090,7 @@ button:focus-visible {
     #hint-panel:not([hidden]) + #number-palette button.palette-icon {
         aspect-ratio: auto;
         min-height: 36px;
-        height: clamp(36px, 5.2dvh, 46px);
+        height: clamp(36px, calc(var(--vh) * 0.052), 46px);
     }
 
     #hint-panel:not([hidden]) + #number-palette .palette-number {
@@ -1072,13 +1113,13 @@ button:focus-visible {
     }
 
     #main-content {
-        grid-template-columns: minmax(0, min(calc(100dvh - 18px), 575px)) clamp(240px, 38vw, 320px);
+        grid-template-columns: minmax(0, min(calc(var(--vh) - 22px), 575px)) clamp(240px, 38vw, 320px);
         column-gap: 14px;
         row-gap: 6px;
     }
 
     body.left-handed #main-content {
-        grid-template-columns: clamp(240px, 38vw, 320px) minmax(0, min(calc(100dvh - 18px), 575px));
+        grid-template-columns: clamp(240px, 38vw, 320px) minmax(0, min(calc(var(--vh) - 22px), 575px));
     }
 
     .hint-panel {
@@ -1173,7 +1214,7 @@ button:focus-visible {
     border: 1px solid var(--modal-border-color);
     border-radius: 10px;
     width: min(92vw, 500px);
-    max-height: 88dvh;
+    max-height: calc(var(--vh) * 0.88);
     overflow-y: auto;
     text-align: center;
     box-sizing: border-box;

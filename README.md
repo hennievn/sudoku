@@ -2,7 +2,7 @@
 
 A fast, accessible Sudoku web application designed to run locally or on a public VPS.
 
-The backend uses `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for puzzle generation and candidate hints alongside a pure-Python singles grader and MRV backtracking fallback, paired with a responsive, WCAG-checked Vanilla JS and CSS frontend.
+The backend uses `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for puzzle generation alongside a pure-Python strategy engine ([hint_engine.py](hint_engine.py)) covering 21 SudokuWiki strategies, singles grading, and MRV backtracking solving, paired with a responsive, WCAG-checked Vanilla JS and CSS frontend.
 
 * **Layouts & Coordinates**: Responsive Portrait (`6×3` keypad) and Landscape (`2-column` with `3×6` or compact `6×3` keypad, plus configurable Left-Handed `LH` / Right-Handed `RH` keypad placement in Settings) layouts with `A–J` row and `1–9` column grid coordinates.
 * **Strategy Coach & Controls**: Includes a 3-step progressive **Next Move Hint** coach (`Hint` / `M`) covering SudokuWiki Basic, Tough, and Diabolical strategies (with color-coded board/candidate highlights that lead without playing the move for you), **Auto-fill Pencil Marks** (`H`), automatic resume of unfinished puzzles via `localStorage`, visibility-aware timing, live rule-conflict highlighting, 100-step undo/redo, and peer-legal export to [SudokuWiki.org](https://www.sudokuwiki.org/).
@@ -50,6 +50,9 @@ Both test suites run with zero extra package installations (standard Python 3 + 
 ```bash
 # Offline strategy engine unit & soundness tests (all 21 SudokuWiki strategies)
 python3 test_hint_engine.py
+
+# Offline puzzle difficulty grader calibration check
+python3 verify_difficulty.py
 
 # Full automated production test against https://sudoku.vanniekerks.net/
 # (HTTP/API/security/gameplay checks + headless Chrome responsive & UI E2E)

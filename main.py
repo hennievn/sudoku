@@ -137,10 +137,12 @@ class SecurityAndCacheMiddleware:
         xff_str = xff_bytes.decode("latin-1") if xff_bytes else None
         client_ip = _extract_client_ip(client_host, xff_str)
 
+        norm_path = path.rstrip("/") or "/"
+
         cache_value: Optional[bytes] = None
-        if path == "/" or path.startswith("/static"):
+        if norm_path == "/" or norm_path == "/static" or norm_path.startswith("/static/"):
             cache_value = b"no-cache"
-        elif path.startswith("/api"):
+        elif norm_path == "/api" or norm_path.startswith("/api/"):
             cache_value = b"no-store"
 
         response_started = False
@@ -158,35 +160,29 @@ class SecurityAndCacheMiddleware:
                     message = {**message, "headers": out_headers}
             await send(message)
 
-        if method == "POST":
-            cl_bytes = headers_map.get(b"content-length")
-            if cl_bytes is not None:
-                try:
-                    cl_val = int(cl_bytes.decode("latin-1").strip())
-                except ValueError:
-                    resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
-                    await resp(scope, receive, wrapped_send)
-                    return
-                if cl_val < 0:
-                    resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
-                    await resp(scope, receive, wrapped_send)
-                    return
-                if cl_val > MAX_POST_BODY_BYTES:
-                    resp = JSONResponse(status_code=413, content={"detail": "Request payload too large."})
-                    await resp(scope, receive, wrapped_send)
-                    return
+        cl_bytes = headers_map.get(b"content-length")
+        if cl_bytes is not None:
+            raw_cl = cl_bytes.decode("latin-1").strip()
+            if not raw_cl.isascii() or not raw_cl.isdigit():
+                resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+                await resp(scope, receive, wrapped_send)
+                return
+            if int(raw_cl) > MAX_POST_BODY_BYTES:
+                resp = JSONResponse(status_code=413, content={"detail": "Request payload too large."})
+                await resp(scope, receive, wrapped_send)
+                return
 
-            if path in ("/api/get-hints", "/api/next-hint"):
-                if not _check_rate_limit(_hint_rate_buckets, client_ip, HINT_RATE_LIMIT, HINT_RATE_WINDOW_S):
-                    resp = JSONResponse(
-                        status_code=429,
-                        content={"detail": "Too many hint requests. Please wait a moment and try again."},
-                        headers={"Retry-After": str(int(HINT_RATE_WINDOW_S))},
-                    )
-                    await resp(scope, receive, wrapped_send)
-                    return
+        if method == "POST" and norm_path in ("/api/get-hints", "/api/next-hint"):
+            if not _check_rate_limit(_hint_rate_buckets, client_ip, HINT_RATE_LIMIT, HINT_RATE_WINDOW_S):
+                resp = JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many hint requests. Please wait a moment and try again."},
+                    headers={"Retry-After": str(int(HINT_RATE_WINDOW_S))},
+                )
+                await resp(scope, receive, wrapped_send)
+                return
 
-        if path == "/api/new-game" and method == "GET":
+        if norm_path == "/api/new-game" and method == "GET":
             if not _check_rate_limit(_new_game_rate_buckets, client_ip, NEW_GAME_RATE_LIMIT, NEW_GAME_RATE_WINDOW_S):
                 resp = JSONResponse(
                     status_code=429,
@@ -209,7 +205,7 @@ class SecurityAndCacheMiddleware:
             return message
 
         try:
-            await self.app(scope, limited_receive if method == "POST" else receive, wrapped_send)
+            await self.app(scope, limited_receive, wrapped_send)
         except _PayloadTooLargeError:
             if not response_started:
                 resp = JSONResponse(status_code=413, content={"detail": "Request payload too large."})
@@ -291,7 +287,7 @@ class NextHintRequest(BaseModel):
         return self
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def read_root(request: Request) -> HTMLResponse:
     """Serves the main HTML page for the Sudoku game."""
     return templates.TemplateResponse(
