@@ -89,8 +89,8 @@
                     <div class="hint-badge-group">
                         <span id="hint-strategy-name" class="hint-strategy-name"></span>
                         <span id="hint-tier-badge" class="hint-tier-badge"></span>
-                        <a id="hint-wiki-link" class="hint-wiki-link" href="https://www.sudokuwiki.org/" target="_blank"
-                            rel="noopener noreferrer" hidden>Wiki &#8599;</a>
+                        <a id="hint-learn-link" class="hint-learn-link" href="/learn" target="_blank"
+                            rel="noopener" hidden>Learn &#8599;</a>
                     </div>
                     <button type="button" id="hint-close-btn" class="hint-close-btn" aria-label="Dismiss hint">&times;</button>
                 </div>
@@ -99,6 +99,8 @@
                 <div class="hint-panel-footer">
                     <button type="button" id="hint-prev-btn" class="hint-nav-btn">&larr; Back</button>
                     <button type="button" id="hint-next-btn" class="hint-nav-btn hint-nav-primary">More Detail &rarr;</button>
+                    <a id="hint-learn-btn" class="hint-nav-btn hint-learn-btn" href="/learn" target="_blank"
+                        rel="noopener" hidden>Learn Method &#8599;</a>
                     <button type="button" id="hint-show-candidates-btn" class="hint-nav-btn" hidden>Show Pencil Marks</button>
                     <button type="button" id="hint-open-wiki-btn" class="hint-nav-btn" hidden>Open in SudokuWiki &#8599;</button>
                 </div>
@@ -203,13 +205,14 @@
             <h3>Using Hints &amp; SudokuWiki:</h3>
             <div class="sudoku-strategy">
                 <ul>
-                    <li><b>Next Move Hint (<code>M</code> / Hint button):</b> Opens a 3-step Strategy Coach beside the board that names the next logical move and highlights the cells involved without playing the move for you. Step from <i>What &amp; Where</i> &rarr; <i>Why</i> &rarr; <i>Exact Deduction</i> at your own pace.</li>
+                    <li><b>Next Move Hint (<code>M</code> / Hint button):</b> Opens a 3-step Strategy Coach beside the board that names the next logical move and highlights the cells involved without playing the move for you. Step from <i>What &amp; Where</i> &rarr; <i>Why</i> &rarr; <i>Exact Deduction</i> at your own pace, or click <b>Learn Method &#8599;</b> on Step 1 (or <b>Learn &#8599;</b> in the header) to open an illustrated teacher-style lesson for that exact technique.</li>
                     <li><b>Auto-fill Pencil Marks (<code>H</code>):</b> Populates every empty cell with all peer-legal candidate digits (preserving any candidates you manually crossed out).</li>
                     <li><b>Open in SudokuWiki (&#8599;):</b> Exports your live board and pencil marks straight into <a href="https://www.sudokuwiki.org/" target="_blank" rel="noopener noreferrer">SudokuWiki.org</a> for deep step-by-step diagrams and Extreme chains.</li>
                 </ul>
 
                 <h3>Sudoku Strategy Guide:</h3>
                 <p>Sudoku is a logic-based number-placement puzzle: fill every Row (<b>A&ndash;J</b>, skipping I), Column (<b>1&ndash;9</b>), and 3&times;3 Box (<b>Box 1&ndash;9</b>) with digits 1&ndash;9 without repetition. Our Strategy Coach checks <b>39 human strategy families</b> in SudokuWiki order using colorblind-safe shapes and colors: <b>solid blue</b> (pattern cells), <b>dashed amber</b> (pivot/hinge/fin cells), <b>double-ring purple</b> (action target cell), <b>blue square</b> (keep candidate), and <b>crossed-out vermilion pill</b> (eliminate candidate).</p>
+                <p class="strategy-library-cta"><a href="/learn" target="_blank" rel="noopener">Open Full Illustrated Strategy Library (All 39 Methods) &#8599;</a></p>
 
                 <h4>Basic Strategies:</h4>
                 <ul>

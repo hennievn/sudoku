@@ -665,7 +665,7 @@ h1 {
 }
 
 .hint-panel[hidden],
-.hint-wiki-link[hidden],
+.hint-learn-link[hidden],
 .hint-nav-btn[hidden] {
     display: none;
 }
@@ -742,7 +742,7 @@ h1 {
     color: #ffb4a2;
 }
 
-.hint-wiki-link {
+.hint-learn-link {
     font-size: 0.78rem;
     font-weight: 600;
     color: var(--user-num-color);
@@ -750,8 +750,8 @@ h1 {
     white-space: nowrap;
 }
 
-.hint-wiki-link:hover,
-.hint-wiki-link:focus-visible {
+.hint-learn-link:hover,
+.hint-learn-link:focus-visible {
     text-decoration: underline;
 }
 
@@ -819,6 +819,19 @@ h1 {
     background-color: var(--new-game-btn-bg);
     color: #ffffff;
     border-color: var(--cta-btn-border);
+}
+
+.hint-learn-btn {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+    border-color: var(--selected-cell-border-color);
+    color: var(--user-num-color);
+}
+
+.hint-learn-btn:focus-visible {
+    outline: 2px solid var(--selected-cell-border-color);
+    outline-offset: 2px;
 }
 
 /* Controls & Palette (Portrait: 6x3 Symmetric Grid) */
@@ -1542,6 +1555,27 @@ input:checked + .slider:before {
 .sudoku-strategy a {
     color: var(--user-num-color);
     font-weight: 600;
+}
+
+.strategy-library-cta {
+    margin: 12px 0 14px;
+}
+
+.strategy-library-cta a {
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--selected-cell-border-color);
+    background-color: var(--btn-hover-bg-color);
+    color: var(--user-num-color);
+    text-decoration: none;
+    font-weight: 600;
+}
+
+.strategy-library-cta a:hover,
+.strategy-library-cta a:focus-visible {
+    text-decoration: underline;
 }
 
 .sudoku-strategy code {

@@ -123,6 +123,7 @@ def _assert_valid_hint_schema(hint: dict, expected_stages: int = 3) -> None:
         "strategy_name",
         "tier",
         "wiki_url",
+        "learn_url",
         "needs_pencil_marks",
         "stages",
         "expected_completion",
@@ -152,6 +153,9 @@ def _assert_valid_hint_schema(hint: dict, expected_stages: int = 3) -> None:
         assert hint["wiki_url"].startswith("https://www.sudokuwiki.org/"), (
             f"Unexpected wiki_url: {hint['wiki_url']!r}"
         )
+        assert hint["learn_url"].startswith("/learn"), (
+            f"Unexpected learn_url: {hint['learn_url']!r}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +181,8 @@ def check_html_and_static_assets(base_url: str, timeout: float) -> None:
         'id="sudoku-board"',
         'id="next-hint-btn"',
         'id="hint-panel"',
+        'id="hint-learn-link"',
+        'id="hint-learn-btn"',
         'id="diabolical-difficulty-btn"',
         'id="extreme-difficulty-btn"',
         'id="lh-mode-btn"',
@@ -218,6 +224,49 @@ def check_html_and_static_assets(base_url: str, timeout: float) -> None:
     js_text = js_raw.decode("utf-8")
     assert "requestNextMoveHint" in js_text and "landscapeHandedness" in js_text, "JS missing expected hint/LH logic"
     print(f"PASS [API] HTML (GET & HEAD /), 81-cell grid, A-J/1-9 coords, static assets (v={css_ver}), Cache-Control: no-cache")
+
+
+def check_learn_library_pages(base_url: str, timeout: float) -> None:
+    # 1. GET & HEAD /learn hub
+    st_idx, hdr_idx, raw_idx = http_request(f"{base_url}/learn", timeout=timeout)
+    assert st_idx == 200, f"GET /learn returned HTTP {st_idx}"
+    assert "text/html" in hdr_idx.get("content-type", ""), "GET /learn did not return text/html"
+    assert "no-cache" in hdr_idx.get("cache-control", ""), (
+        f"Expected Cache-Control: no-cache on /learn, got {hdr_idx.get('cache-control')!r}"
+    )
+    idx_html = raw_idx.decode("utf-8")
+    assert "/learn/skyscraper" in idx_html and 'id="beyond-aic"' in idx_html, (
+        "GET /learn missing expected strategy links or #beyond-aic section"
+    )
+
+    learn_css_match = re.search(r'href="(/static/learn\.css\?v=([^"]+))"', idx_html)
+    assert learn_css_match, "GET /learn missing versioned /static/learn.css link"
+    lcss_st, lcss_hdr, lcss_raw = http_request(f"{base_url}{learn_css_match.group(1)}", timeout=timeout)
+    assert lcss_st == 200, f"GET {learn_css_match.group(1)} returned HTTP {lcss_st}"
+    assert "no-cache" in lcss_hdr.get("cache-control", ""), "Expected no-cache on learn.css"
+    assert ".learn-board-grid" in lcss_raw.decode("utf-8"), "learn.css missing diagram rules"
+
+    st_head, _, raw_head = http_request(f"{base_url}/learn", method="HEAD", timeout=timeout)
+    assert st_head == 200 and raw_head == b"", f"HEAD /learn unexpected: status={st_head}, len={len(raw_head)}"
+
+    # 2. GET & HEAD /learn/skyscraper lesson page
+    st_sky, hdr_sky, raw_sky = http_request(f"{base_url}/learn/skyscraper", timeout=timeout)
+    assert st_sky == 200, f"GET /learn/skyscraper returned HTTP {st_sky}"
+    assert "no-cache" in hdr_sky.get("cache-control", ""), "Expected no-cache on /learn/skyscraper"
+    sky_html = raw_sky.decode("utf-8")
+    assert "Skyscraper" in sky_html and "learn-svg-overlay" in sky_html and "What to Look For" in sky_html, (
+        "GET /learn/skyscraper missing expected teacher content or SVG diagram"
+    )
+
+    st_sky_head, _, raw_sky_head = http_request(
+        f"{base_url}/learn/skyscraper", method="HEAD", timeout=timeout
+    )
+    assert st_sky_head == 200 and raw_sky_head == b"", "HEAD /learn/skyscraper failed"
+
+    # 3. Unknown strategy slug -> 404
+    st_404, _, _ = http_request(f"{base_url}/learn/does-not-exist", timeout=timeout)
+    assert st_404 == 404, f"Expected HTTP 404 on /learn/does-not-exist, got {st_404}"
+    print("PASS [API] Local Strategy Learning Library (GET/HEAD /learn, /learn/skyscraper, learn.css, 404 unknown slug)")
 
 
 def check_security_and_validation_boundaries(base_url: str, timeout: float) -> None:
@@ -640,6 +689,7 @@ def main() -> int:
     try:
         if not args.browser_only:
             check_html_and_static_assets(base_url, args.timeout)
+            check_learn_library_pages(base_url, args.timeout)
             check_security_and_validation_boundaries(base_url, args.timeout)
             games = check_new_game_and_candidates(base_url, args.timeout)
             check_next_hint_coaching_and_gameplay(base_url, games, args.timeout)

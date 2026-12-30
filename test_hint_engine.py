@@ -51,6 +51,7 @@ def _assert_valid_hint_schema(hint: dict, expected_stages: int = 3) -> None:
         "strategy_name",
         "tier",
         "wiki_url",
+        "learn_url",
         "needs_pencil_marks",
         "stages",
         "expected_completion",
@@ -75,6 +76,7 @@ def _assert_valid_hint_schema(hint: dict, expected_stages: int = 3) -> None:
         assert k in comp, f"Missing expected_completion key {k}"
     if hint["tier"] in ("Basic", "Tough", "Diabolical", "Extreme"):
         assert hint["wiki_url"].startswith("https://www.sudokuwiki.org/"), f"Bad wiki_url: {hint['wiki_url']}"
+        assert hint["learn_url"].startswith("/learn"), f"Bad learn_url: {hint['learn_url']}"
 
 
 def _elims_to_dict(hint: dict) -> Dict[Cell, Set[int]]:

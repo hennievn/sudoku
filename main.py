@@ -15,6 +15,7 @@ from pydantic import BaseModel, StrictInt, field_validator, model_validator
 
 from game import SudokuGame
 from hint_engine import _build_peer_candidates, get_next_hint
+from strategy_guide import get_index_context, get_lesson_context
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ MAX_TRACKED_IPS = 2048
 def _compute_asset_version() -> str:
     """Computes a short content hash across static CSS/JS for automatic cache-busting."""
     digest = hashlib.sha256()
-    for rel_name in ("style.css", "script.js"):
+    for rel_name in ("style.css", "script.js", "learn.css"):
         asset_path = STATIC_DIR / rel_name
         if asset_path.is_file():
             digest.update(asset_path.read_bytes())
@@ -142,7 +143,13 @@ class SecurityAndCacheMiddleware:
         norm_path = path.rstrip("/") or "/"
 
         cache_value: Optional[bytes] = None
-        if norm_path == "/" or norm_path == "/static" or norm_path.startswith("/static/"):
+        if (
+            norm_path == "/"
+            or norm_path == "/learn"
+            or norm_path.startswith("/learn/")
+            or norm_path == "/static"
+            or norm_path.startswith("/static/")
+        ):
             cache_value = b"no-cache"
         elif norm_path == "/api" or norm_path.startswith("/api/"):
             cache_value = b"no-store"
@@ -296,6 +303,29 @@ async def read_root(request: Request) -> HTMLResponse:
         request=request,
         name="index.html",
         context={"asset_version": ASSET_VERSION},
+    )
+
+
+@app.api_route("/learn", methods=["GET", "HEAD"], response_class=HTMLResponse)
+async def learn_index(request: Request) -> HTMLResponse:
+    """Serves the local illustrated Sudoku Strategy Learning Library hub."""
+    return templates.TemplateResponse(
+        request=request,
+        name="learn_index.html",
+        context={**get_index_context(), "asset_version": ASSET_VERSION},
+    )
+
+
+@app.api_route("/learn/{slug}", methods=["GET", "HEAD"], response_class=HTMLResponse)
+async def learn_strategy(request: Request, slug: str) -> HTMLResponse:
+    """Serves a teacher-style lesson page for a specific Sudoku strategy."""
+    ctx = get_lesson_context(slug)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail="Strategy lesson not found.")
+    return templates.TemplateResponse(
+        request=request,
+        name="learn_strategy.html",
+        context={**ctx, "asset_version": ASSET_VERSION},
     )
 
 

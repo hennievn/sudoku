@@ -8,9 +8,11 @@ The built-in **Next Move Hint** coach (`Hint` button or keyboard `M`) analyzes y
 
 The coach **never plays a move for you**. Instead, it reveals each logical deduction in three progressive stages so you can stop as soon as you spot the move yourself:
 
-1. **Step 1 of 3 — What & Where:** Names the strategy and highlights the region or cells forming the pattern.
+1. **Step 1 of 3 — What & Where:** Names the strategy, highlights the region or cells forming the pattern, and offers a **Learn Method ↗** button (alongside the persistent **Learn ↗** link in the card header) that opens our built-in teacher-style lesson page (`/learn/{slug}`) in a new tab while automatically pausing your game timer.
 2. **Step 2 of 3 — Why the Logic Holds:** Explains the exact digits, strong/weak links, or locked subsets forcing the deduction.
 3. **Step 3 of 3 — Exact Placement or Elimination:** Identifies the target cell(s) and the exact digit(s) to place or cross out. Once you make the move on the board, the hint card automatically acknowledges completion and clears.
+
+> **Interactive Strategy Learning Library (`/learn`):** Every one of the 39 strategy families below has a dedicated local HTML lesson (`/learn/{slug}`) with a *What to Look For on the Board* checklist, a worked 9×9 diagram with Okabe-Ito highlights and SVG strong/weak/sightline overlays, plain-English mathematical intuition, teacher tips, and cross-linked related methods. You can also browse the full library from the **Help & Strategy (`I`)** dialog.
 
 ---
 

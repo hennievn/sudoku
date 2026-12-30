@@ -5,7 +5,7 @@ A fast, accessible Sudoku web application designed to run locally or on a public
 The backend uses `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for puzzle generation alongside a pure-Python strategy engine ([hint_engine.py](hint_engine.py)) covering **39 human SudokuWiki strategy families**, tiered difficulty grading (**Easy, Medium, Hard, Diabolical, Extreme**), and MRV backtracking solving, paired with a responsive, WCAG-checked Vanilla JS and CSS frontend.
 
 * **Difficulty Levels & Layouts**: Five calibrated difficulty levels (`Easy`, `Medium`, `Hard`, `Diabolical`, `Extreme`) with responsive Portrait (`6×3` keypad) and Landscape (`2-column` with `3×6` or compact `6×3` keypad, plus configurable Left-Handed `LH` / Right-Handed `RH` keypad placement in Settings) layouts and `A–J` row / `1–9` column grid coordinates.
-* **Strategy Coach & Colorblind-Safe Highlights**: Includes a 3-step progressive **Next Move Hint** coach (`Hint` / `M`) covering **39 human strategy families** across Basic, Tough, Diabolical, and Extreme tiers (up through Sue de Coq, ALS-XZ, ALS-XY-Wing, AIC, and Grouped AIC — see [HINTS.md](HINTS.md) for the complete strategy-by-strategy guide). Board highlights use an Okabe-Ito colorblind-safe palette paired with distinct border shapes (solid, dashed, double-ring, dotted) and candidate pill shapes. Also includes **Auto-fill Pencil Marks** (`H`), automatic resume of unfinished puzzles via `localStorage`, visibility-aware timing, live rule-conflict highlighting, 100-step undo/redo, and peer-legal export to [SudokuWiki.org](https://www.sudokuwiki.org/).
+* **Strategy Coach, Local Learning Library & Colorblind-Safe Highlights**: Includes a 3-step progressive **Next Move Hint** coach (`Hint` / `M`) covering **39 human strategy families** across Basic, Tough, Diabolical, and Extreme tiers (up through Sue de Coq, ALS-XZ, ALS-XY-Wing, AIC, and Grouped AIC — see [HINTS.md](HINTS.md) for the complete strategy reference). On Step 1 of every hint (and via the header `Learn ↗` link or Help modal), players can open our built-in **Illustrated Strategy Learning Library** (`/learn` and `/learn/{slug}`), featuring teacher-voiced guides, worked 9×9 board diagrams with SVG strong/weak/sightline overlays, common pitfalls, and cross-linked related methods. Board highlights use an Okabe-Ito colorblind-safe palette paired with distinct border shapes (solid, dashed, double-ring, dotted) and candidate pill shapes. Also includes **Auto-fill Pencil Marks** (`H`), automatic resume of unfinished puzzles via `localStorage`, visibility-aware timing, live rule-conflict highlighting, 100-step undo/redo, and peer-legal export to [SudokuWiki.org](https://www.sudokuwiki.org/).
 * **Keyboard & Accessibility**: Full roving-tabindex grid focus, Arrow-key navigation, dynamic cell ARIA labels, modal focus trapping, colorblind-accessible highlights, and light/dark themes with OS theme detection.
 
 ---
@@ -50,6 +50,9 @@ Both test suites run with zero extra package installations (standard Python 3 + 
 ```bash
 # Offline strategy engine unit & soundness tests (all 39 human strategy families)
 python3 test_hint_engine.py
+
+# Offline Strategy Learning Library curriculum, diagram math & Jinja2 template tests
+python3 test_strategy_guide.py
 
 # Offline puzzle difficulty grader calibration check (Easy -> Extreme)
 python3 verify_difficulty.py

@@ -16,6 +16,8 @@ from functools import lru_cache
 from itertools import combinations
 from typing import Deque, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
+from strategy_guide import LEARN_URLS
+
 Board = List[List[int]]
 CandsGrid = List[List[Set[int]]]
 Cell = Tuple[int, int]
@@ -209,6 +211,7 @@ def _make_result(
     eliminations: Optional[Dict[Cell, Set[int]]] = None,
     clear_cells: Optional[Sequence[Cell]] = None,
     wiki_url: Optional[str] = None,
+    learn_url: Optional[str] = None,
 ) -> dict:
     placement_list = [
         {"cell": [cell[0], cell[1]], "digit": digit}
@@ -221,12 +224,14 @@ def _make_result(
     ]
     clear_list = [[r, c] for r, c in sorted(set(clear_cells or ()))]
     resolved_url = WIKI_URLS.get(strategy_id, "") if wiki_url is None else wiki_url
+    resolved_learn_url = LEARN_URLS.get(strategy_id, "") if learn_url is None else learn_url
     return {
         "move_kind": move_kind,
         "strategy_id": strategy_id,
         "strategy_name": strategy_name,
         "tier": tier,
         "wiki_url": resolved_url,
+        "learn_url": resolved_learn_url,
         "needs_pencil_marks": needs_pencil_marks,
         "stages": stages,
         "expected_completion": {

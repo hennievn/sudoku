@@ -527,20 +527,36 @@ async function runBrowserTests({ url, timeoutMs }) {
         const stage1 = await evalJS(`(() => {
             const panel = document.getElementById('hint-panel').getBoundingClientRect();
             const board = document.getElementById('sudoku-board').getBoundingClientRect();
+            const learnLink = document.getElementById('hint-learn-link');
+            const learnBtn = document.getElementById('hint-learn-btn');
             return {
                 name: document.getElementById('hint-strategy-name').textContent.trim(),
                 tier: document.getElementById('hint-tier-badge').textContent.trim(),
                 title: document.getElementById('hint-stage-title').textContent.trim(),
+                learnLinkHidden: learnLink.hidden,
+                learnLinkHref: learnLink.getAttribute('href') || '',
+                learnBtnHidden: learnBtn.hidden,
+                learnBtnHref: learnBtn.getAttribute('href') || '',
                 nonOverlapping: (panel.left >= board.right - 2) || (panel.right <= board.left + 2) || (panel.top >= board.bottom - 2),
             };
         })()`);
         assert(stage1.name.length > 0 && stage1.tier.length > 0, `Missing hint badge info: ${JSON.stringify(stage1)}`);
         assert(stage1.title.includes('Step 1 of 3'), `Expected Step 1 of 3, got ${stage1.title}`);
         assert(stage1.nonOverlapping, `Hint panel overlaps #sudoku-board`);
+        assert(!stage1.learnLinkHidden && stage1.learnLinkHref.startsWith('/learn'),
+            `Expected visible header Learn link on Step 1: ${JSON.stringify(stage1)}`);
+        assert(!stage1.learnBtnHidden && stage1.learnBtnHref === stage1.learnLinkHref,
+            `Expected visible Step 1 Learn Method button matching header link: ${JSON.stringify(stage1)}`);
 
         await evalJS(`document.getElementById('hint-next-btn').click()`);
-        const title2 = await evalJS(`document.getElementById('hint-stage-title').textContent.trim()`);
-        assert(title2.includes('Step 2 of 3'), `Expected Step 2 of 3, got ${title2}`);
+        const stage2 = await evalJS(`(() => ({
+            title: document.getElementById('hint-stage-title').textContent.trim(),
+            learnLinkHidden: document.getElementById('hint-learn-link').hidden,
+            learnBtnHidden: document.getElementById('hint-learn-btn').hidden,
+        }))()`);
+        assert(stage2.title.includes('Step 2 of 3'), `Expected Step 2 of 3, got ${stage2.title}`);
+        assert(!stage2.learnLinkHidden, 'Header Learn link should stay visible on Step 2');
+        assert(stage2.learnBtnHidden, 'Footer Learn Method button should hide on Step 2');
 
         await evalJS(`document.getElementById('hint-next-btn').click()`);
         const stage3 = await evalJS(`(() => {

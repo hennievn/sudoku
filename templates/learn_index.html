@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sudoku Strategy Learning Library — All {{ total_strategies }} Methods</title>
+    <link rel="icon" type="image/svg+xml"
+        href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='6' fill='%23005fcc'/%3E%3Cpath d='M12 3v30M24 3v30M3 12h30M3 24h30' stroke='%23fff' stroke-width='2.5'/%3E%3C/svg%3E">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/learn.css?v={{ asset_version | default('1') }}">
+</head>
+
+<body>
+    <script>
+        try {
+            var savedTheme = localStorage.getItem('theme');
+            if (savedTheme === 'dark' || (!savedTheme && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+                document.body.classList.add('dark-mode');
+            }
+        } catch (e) {}
+    </script>
+
+    <header class="learn-topbar">
+        <div class="learn-topbar-inner">
+            <a href="/" class="topbar-link topbar-back">&larr; Back to Sudoku</a>
+            <span class="topbar-brand">Strategy Learning Library</span>
+            <button type="button" id="learn-theme-toggle" class="theme-toggle-btn" aria-label="Toggle dark mode" aria-pressed="false" title="Toggle Light / Dark theme">
+                <span class="theme-icon-sun" aria-hidden="true">&#9728;</span>
+                <span class="theme-icon-moon" aria-hidden="true">&#9790;</span>
+                <span class="theme-toggle-label">Theme</span>
+            </button>
+        </div>
+    </header>
+
+    <main class="learn-container">
+        <section class="learn-hero">
+            <p class="hero-kicker">Interactive Coaching Guide &middot; {{ total_strategies }} Human Strategies</p>
+            <h1>Learn Every Sudoku Strategy</h1>
+            <p class="hero-subtitle">
+                Each lesson teaches you <strong>what to look for on the board</strong>, walks through a worked
+                <strong>9&times;9 diagram</strong> (using Rows <b>A&ndash;J</b>, Columns <b>1&ndash;9</b>), explains
+                <em>why</em> the logic holds in plain English, and connects you directly to related techniques.
+            </p>
+        </section>
+
+        <section class="legend-overview-card" aria-label="Colorblind-safe diagram visual key">
+            <h2>Reading Our Colorblind-Safe Diagrams</h2>
+            <p class="legend-overview-intro">
+                Every diagram uses the same Okabe-Ito colorblind-safe shapes and borders as the in-game Hint Coach so every visual cue stays readable even without color vision:
+            </p>
+            <div class="legend-overview-grid">
+                <div class="legend-overview-item">
+                    <span class="swatch swatch-pattern" aria-hidden="true"></span>
+                    <div><strong>Pattern cell</strong><span>Solid cobalt border &mdash; core cells forming the rule.</span></div>
+                </div>
+                <div class="legend-overview-item">
+                    <span class="swatch swatch-pivot" aria-hidden="true"></span>
+                    <div><strong>Pivot / Roof / Fin</strong><span>Dashed amber border &mdash; hinge, roof, or fin cells.</span></div>
+                </div>
+                <div class="legend-overview-item">
+                    <span class="swatch swatch-target" aria-hidden="true"></span>
+                    <div><strong>Action target</strong><span>Double-ring purple bullseye &mdash; where you act.</span></div>
+                </div>
+                <div class="legend-overview-item">
+                    <span class="swatch swatch-keep" aria-hidden="true">5</span>
+                    <div><strong>Key candidate</strong><span>Solid blue square &mdash; forced or locked digit.</span></div>
+                </div>
+                <div class="legend-overview-item">
+                    <span class="swatch swatch-elim" aria-hidden="true">5</span>
+                    <div><strong>Eliminate</strong><span>Crossed-out vermilion pill &mdash; safe to remove.</span></div>
+                </div>
+                <div class="legend-overview-item">
+                    <span class="swatch-line swatch-strong" aria-hidden="true"></span>
+                    <div><strong>Strong (=) &amp; Weak (&mdash;)</strong><span>Solid teal = strong link; dashed amber = weak link; purple arrow = sightline.</span></div>
+                </div>
+            </div>
+        </section>
+
+        <section class="filter-bar" aria-label="Filter strategies">
+            <div class="filter-search-row">
+                <label for="learn-search" class="sr-only">Search strategies</label>
+                <input type="search" id="learn-search" class="learn-search-input"
+                    placeholder="Search strategies (e.g. Skyscraper, X-Wing, Uniqueness, ALS, #14)..."
+                    autocomplete="off">
+                <label for="family-filter" class="sr-only">Filter by concept family</label>
+                <select id="family-filter" class="family-select" aria-label="Filter by concept family">
+                    <option value="all">All Concept Families</option>
+                    {% for fam in concept_families %}
+                    <option value="{{ fam }}">{{ fam }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="tier-pills" role="group" aria-label="Filter by difficulty tier">
+                <button type="button" class="tier-pill active" data-tier="all" aria-pressed="true">
+                    All ({{ total_strategies }})
+                </button>
+                {% for group in tiers_grouped %}
+                <button type="button" class="tier-pill" data-tier="{{ group.slug }}" aria-pressed="false">
+                    {{ group.name }} ({{ group.lessons | length }})
+                </button>
+                {% endfor %}
+            </div>
+            <p id="filter-count" class="filter-count" aria-live="polite">
+                Showing {{ total_strategies }} of {{ total_strategies }} strategies
+            </p>
+        </section>
+
+        <div id="empty-filter-state" class="empty-filter-state" hidden>
+            <p>No strategies matched your filter.</p>
+            <button type="button" id="reset-filters-btn" class="reset-filters-btn">Show All {{ total_strategies }} Strategies</button>
+        </div>
+
+        {% for group in tiers_grouped %}
+        <section class="tier-section" data-tier-section="{{ group.slug }}" id="tier-{{ group.slug }}">
+            <div class="tier-section-header">
+                <div class="tier-title-row">
+                    <span class="tier-badge" data-tier="{{ group.slug }}">{{ group.name }}</span>
+                    <h2>{{ group.name }} Strategies <span class="tier-count-label">({{ group.lessons | length }})</span></h2>
+                </div>
+                <p class="tier-description">{{ group.description }}</p>
+            </div>
+
+            <div class="strategy-grid">
+                {% for lesson in group.lessons %}
+                <a href="/learn/{{ lesson.slug }}"
+                    class="strategy-card"
+                    data-tier="{{ group.slug }}"
+                    data-family="{{ lesson.family }}"
+                    data-search="{{ ('#' ~ lesson.number ~ ' ' ~ lesson.title ~ ' ' ~ lesson.slug ~ ' ' ~ lesson.family ~ ' ' ~ lesson.effect ~ ' ' ~ lesson.tagline) | lower }}">
+                    <div class="strategy-card-top">
+                        <span class="strategy-num">#{{ lesson.number }}</span>
+                        <span class="strategy-family-chip">{{ lesson.family }}</span>
+                    </div>
+                    <h3 class="strategy-card-title">{{ lesson.title }}</h3>
+                    <p class="strategy-card-tagline">{{ lesson.tagline }}</p>
+                    <div class="strategy-card-footer">
+                        <span class="strategy-effect">{{ lesson.effect }}</span>
+                        <span class="strategy-open-cue" aria-hidden="true">Study &rarr;</span>
+                    </div>
+                </a>
+                {% endfor %}
+            </div>
+        </section>
+        {% endfor %}
+
+        <section id="beyond-aic" class="beyond-aic-card">
+            <div class="beyond-header">
+                <span class="tier-badge" data-tier="extreme">Beyond #39</span>
+                <h2>Beyond Grouped AIC: Forcing Nets, Exocet &amp; Pattern Overlay</h2>
+            </div>
+            <p>
+                Our built-in Hint Coach solves virtually all human-solvable puzzles across all <strong>39 strategy families</strong>,
+                all the way up to <strong>Grouped Alternating Inference Chains</strong>. A tiny fraction of computer-generated Extreme
+                puzzles still resist even Grouped AIC and require multi-branch truth networks such as
+                <strong>Nishio / Forcing Chains</strong>, <strong>Forcing Nets</strong>, <strong>Junior Exocet</strong>, or
+                <strong>Pattern Overlay Method (POM)</strong>.
+            </p>
+            <p>
+                When the Hint Coach detects one of those rare positions, it does not guess or silently reveal the solution. Instead,
+                it points you to the tightest bi-value cell to explore and provides the one-click <strong>Open in SudokuWiki &#8599;</strong>
+                button, exporting your live board and pencil marks straight into
+                <a href="https://www.sudokuwiki.org/sudoku.htm" target="_blank" rel="noopener noreferrer">SudokuWiki's online solver</a>.
+            </p>
+            <div class="beyond-links">
+                <a href="/learn/grouped-aic" class="beyond-btn">Review #39 Grouped AIC &rarr;</a>
+                <a href="/" class="beyond-btn beyond-btn-secondary">&larr; Return to Game</a>
+            </div>
+        </section>
+    </main>
+
+    <footer class="learn-footer">
+        <p>Notation used throughout: Rows <b>A&ndash;J</b> (skipping I) &middot; Columns <b>1&ndash;9</b> &middot; Boxes <b>1&ndash;9</b> left-to-right, top-to-bottom.</p>
+    </footer>
+
+    <script>
+        (function () {
+            var toggleBtn = document.getElementById('learn-theme-toggle');
+            function syncThemeButton() {
+                var isDark = document.body.classList.contains('dark-mode');
+                toggleBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+                var lbl = toggleBtn.querySelector('.theme-toggle-label');
+                if (lbl) lbl.textContent = isDark ? 'Light' : 'Dark';
+            }
+            syncThemeButton();
+            toggleBtn.addEventListener('click', function () {
+                document.body.classList.toggle('dark-mode');
+                var isDark = document.body.classList.contains('dark-mode');
+                try { localStorage.setItem('theme', isDark ? 'dark' : 'light'); } catch (e) {}
+                syncThemeButton();
+            });
+
+            var searchInput = document.getElementById('learn-search');
+            var familySelect = document.getElementById('family-filter');
+            var tierPills = Array.prototype.slice.call(document.querySelectorAll('.tier-pill'));
+            var cards = Array.prototype.slice.call(document.querySelectorAll('.strategy-card'));
+            var sections = Array.prototype.slice.call(document.querySelectorAll('.tier-section'));
+            var countEl = document.getElementById('filter-count');
+            var emptyStateEl = document.getElementById('empty-filter-state');
+            var resetBtn = document.getElementById('reset-filters-btn');
+
+            var activeTier = 'all';
+
+            function applyFilters() {
+                var query = (searchInput.value || '').trim().toLowerCase();
+                var family = familySelect.value || 'all';
+                var visibleTotal = 0;
+
+                cards.forEach(function (card) {
+                    var matchesTier = activeTier === 'all' || card.dataset.tier === activeTier;
+                    var matchesFamily = family === 'all' || card.dataset.family === family;
+                    var matchesQuery = !query || (card.dataset.search || '').indexOf(query) !== -1;
+                    var show = matchesTier && matchesFamily && matchesQuery;
+                    card.hidden = !show;
+                    if (show) visibleTotal += 1;
+                });
+
+                sections.forEach(function (sec) {
+                    var anyVisible = sec.querySelector('.strategy-card:not([hidden])') !== null;
+                    sec.hidden = !anyVisible;
+                });
+
+                countEl.textContent = 'Showing ' + visibleTotal + ' of ' + cards.length + ' strategies';
+                emptyStateEl.hidden = visibleTotal > 0;
+            }
+
+            tierPills.forEach(function (pill) {
+                pill.addEventListener('click', function () {
+                    activeTier = pill.dataset.tier || 'all';
+                    tierPills.forEach(function (p) {
+                        var isAct = p === pill;
+                        p.classList.toggle('active', isAct);
+                        p.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+                    });
+                    applyFilters();
+                });
+            });
+
+            searchInput.addEventListener('input', applyFilters);
+            familySelect.addEventListener('change', applyFilters);
+            resetBtn.addEventListener('click', function () {
+                searchInput.value = '';
+                familySelect.value = 'all';
+                activeTier = 'all';
+                tierPills.forEach(function (p) {
+                    var isAct = p.dataset.tier === 'all';
+                    p.classList.toggle('active', isAct);
+                    p.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+                });
+                applyFilters();
+                searchInput.focus();
+            });
+        })();
+    </script>
+</body>
+
+</html>

@@ -59,12 +59,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const hintPanel = document.getElementById('hint-panel');
     const hintStrategyNameEl = document.getElementById('hint-strategy-name');
     const hintTierBadgeEl = document.getElementById('hint-tier-badge');
-    const hintWikiLinkEl = document.getElementById('hint-wiki-link');
+    const hintLearnLinkEl = document.getElementById('hint-learn-link');
     const hintCloseBtn = document.getElementById('hint-close-btn');
     const hintStageTitleEl = document.getElementById('hint-stage-title');
     const hintStageTextEl = document.getElementById('hint-stage-text');
     const hintPrevBtn = document.getElementById('hint-prev-btn');
     const hintNextBtn = document.getElementById('hint-next-btn');
+    const hintLearnBtnEl = document.getElementById('hint-learn-btn');
     const hintShowCandidatesBtn = document.getElementById('hint-show-candidates-btn');
     const hintOpenWikiBtn = document.getElementById('hint-open-wiki-btn');
     const helpBtn = document.getElementById('help');
@@ -722,14 +723,15 @@ document.addEventListener('DOMContentLoaded', () => {
         hintTierBadgeEl.dataset.tier = (activeHint.tier || '').toLowerCase();
         hintTierBadgeEl.hidden = !activeHint.tier;
 
-        if (activeHint.move_kind === 'extreme_fallback') {
-            hintWikiLinkEl.href = `https://www.sudokuwiki.org/sudoku.htm?bd=${generateSudokuString()}`;
-            hintWikiLinkEl.hidden = false;
-        } else if (activeHint.wiki_url) {
-            hintWikiLinkEl.href = activeHint.wiki_url;
-            hintWikiLinkEl.hidden = false;
+        const learnUrl = typeof activeHint.learn_url === 'string' && activeHint.learn_url
+            ? activeHint.learn_url
+            : '';
+
+        if (learnUrl) {
+            hintLearnLinkEl.href = learnUrl;
+            hintLearnLinkEl.hidden = false;
         } else {
-            hintWikiLinkEl.hidden = true;
+            hintLearnLinkEl.hidden = true;
         }
 
         hintStageTitleEl.textContent = stage.title || '';
@@ -739,6 +741,17 @@ document.addEventListener('DOMContentLoaded', () => {
         hintNextBtn.disabled = activeHintStage >= totalStages - 1;
         hintPrevBtn.hidden = totalStages <= 1;
         hintNextBtn.hidden = totalStages <= 1;
+
+        const showLearnBtn = Boolean(learnUrl)
+            && activeHintStage === 0
+            && activeHint.move_kind !== 'extreme_fallback';
+        if (showLearnBtn) {
+            hintLearnBtnEl.href = learnUrl;
+            hintLearnBtnEl.hidden = false;
+        } else {
+            hintLearnBtnEl.hidden = true;
+        }
+
         hintShowCandidatesBtn.hidden = !shouldOfferShowCandidates(activeHint);
         hintOpenWikiBtn.hidden = activeHint.move_kind !== 'extreme_fallback';
 
