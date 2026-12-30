@@ -1121,6 +1121,493 @@ def test_clue_mismatch_dead_end_and_xy_chain_dos_guard() -> None:
     assert dt < 0.15, f"Dense bi-value _find_xy_chain took too long: {dt:.3f}s"
 
 
+# ---------------------------------------------------------------------------
+# 6. Expanded Strategy Families (18 New Families: Basic -> Tough -> Diabolical -> Extreme)
+# ---------------------------------------------------------------------------
+
+def test_locked_triple() -> None:
+    board, cands = _make_board_and_cands({
+        (0, 0): {1, 2},
+        (0, 1): {2, 3},
+        (0, 2): {1, 3},
+        (0, 5): {1, 4, 5},  # Row A outside Box 1
+        (1, 0): {2, 6, 7},  # Box 1 outside Row A
+    })
+    hint = he._find_naked_subset(board, cands, 3)
+    assert hint is not None
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "locked_triple"
+    assert hint["tier"] == "Basic"
+    assert _elims_to_dict(hint) == {(0, 5): {1}, (1, 0): {2}}
+
+
+def test_turbot_fish() -> None:
+    # Box 1 strong link (0,0)-(2,2) + Row F strong link (5,0)-(5,6) via Col 1 -> eliminates 5 at (2,6)
+    board, cands = _make_board_and_cands({
+        (0, 0): {5, 8},
+        (2, 2): {5, 7},
+        (5, 0): {5, 3},
+        (5, 6): {5, 4},
+        (2, 6): {5, 1, 2},
+    })
+    hint = he._find_turbot_fish(board, cands)
+    assert hint is not None
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "turbot_fish"
+    assert hint["tier"] == "Tough"
+    assert _elims_to_dict(hint) == {(2, 6): {5}}
+
+
+def test_chute_remote_pairs() -> None:
+    # Band 1: (0,0)={1,2} in Box 1, (1,3)={1,2} in Box 2; Row C in Box 3 has NO 1,
+    # while Box 3 rest has 1 at (0,6) and (1,7) -> forces 2 in (0,0) or (1,3), eliminating 2 at (0,3)
+    board, cands = _make_board_and_cands({
+        (0, 0): {1, 2},
+        (1, 3): {1, 2},
+        (0, 6): {1, 5},
+        (1, 7): {1, 6},
+        (2, 6): {2, 4},
+        (0, 3): {2, 7},
+    })
+    hint = he._find_chute_remote_pairs(board, cands)
+    assert hint is not None
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "chute_remote_pairs"
+    assert hint["tier"] == "Tough"
+    assert _elims_to_dict(hint) == {(0, 3): {2}}
+
+
+def test_remote_pairs() -> None:
+    # 4-cell chain of {3, 7}: (0,0) - (0,5) - (4,5) - (4,8) -> eliminates {3, 7} from (0,8) and {3} from (4,0)
+    board, cands = _make_board_and_cands({
+        (0, 0): {3, 7},
+        (0, 5): {3, 7},
+        (4, 5): {3, 7},
+        (4, 8): {3, 7},
+        (0, 8): {3, 7, 8},
+        (4, 0): {3, 6},
+    })
+    hint = he._find_remote_pairs(board, cands)
+    assert hint is not None
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "remote_pairs"
+    assert hint["tier"] == "Tough"
+    assert _elims_to_dict(hint) == {(0, 8): {3, 7}, (4, 0): {3}}
+
+
+def test_avoidable_rectangles_and_given_guard() -> None:
+    # Type 1: 3 non-given solved corners (0,0)=4, (0,3)=7, (1,0)=7, unsolved (1,3)={4,8} -> eliminate 4
+    board1, cands1 = _make_board_and_cands({(1, 3): {4, 8}})
+    board1[0][0] = 4
+    board1[0][3] = 7
+    board1[1][0] = 7
+    orig1 = [row[:] for row in board1]
+    for r, c in ((0, 0), (0, 3), (1, 0), (1, 3)):
+        orig1[r][c] = 0
+
+    assert he._find_avoidable_rectangle(board1, orig1, cands1, has_unique_solution=False) is None
+    h1 = he._find_avoidable_rectangle(board1, orig1, cands1, has_unique_solution=True)
+    assert h1 is not None
+    _assert_valid_hint_schema(h1)
+    assert h1["strategy_id"] == "avoidable_rectangle_1"
+    assert _elims_to_dict(h1) == {(1, 3): {4}}
+
+    # Given-clue guard: if ANY of the 4 corners was an original given clue, must return None!
+    orig1_with_given = [row[:] for row in orig1]
+    orig1_with_given[0][0] = 4
+    assert he._find_avoidable_rectangle(board1, orig1_with_given, cands1, has_unique_solution=True) is None
+
+    # Type 2: 2 adjacent non-given solved corners (0,0)=4, (0,3)=7 + bi-value (1,0)={7,6}, (1,3)={4,6} -> elim 6 at (1,8)
+    board2, cands2 = _make_board_and_cands({
+        (1, 0): {7, 6},
+        (1, 3): {4, 6},
+        (1, 8): {6, 2},
+    })
+    board2[0][0] = 4
+    board2[0][3] = 7
+    orig2 = [row[:] for row in board2]
+    for r, c in ((0, 0), (0, 3), (1, 0), (1, 3)):
+        orig2[r][c] = 0
+    h2 = he._find_avoidable_rectangle(board2, orig2, cands2, has_unique_solution=True)
+    assert h2 is not None
+    _assert_valid_hint_schema(h2)
+    assert h2["strategy_id"] == "avoidable_rectangle_2"
+    assert _elims_to_dict(h2) == {(1, 8): {6}}
+
+
+def test_unique_rectangle_types_3_5_6_and_hidden_ur() -> None:
+    # UR Type 3: floor (0,0),(0,3)={2,7}, roof (1,0)={2,7,4}, (1,3)={2,7,5}, partner (1,5)={4,5} -> elim {4,5} at (1,8)
+    b3, c3 = _make_board_and_cands({
+        (0, 0): {2, 7},
+        (0, 3): {2, 7},
+        (1, 0): {2, 7, 4},
+        (1, 3): {2, 7, 5},
+        (1, 5): {4, 5},
+        (1, 8): {4, 5, 8},
+    })
+    assert he._find_unique_rectangle_diabolical(b3, c3, has_unique_solution=False) is None
+    h3 = he._find_unique_rectangle_diabolical(b3, c3, has_unique_solution=True)
+    assert h3 is not None and h3["strategy_id"] == "unique_rectangle_3"
+    _assert_valid_hint_schema(h3)
+    assert _elims_to_dict(h3) == {(1, 8): {4, 5}}
+
+    # UR Type 5: diagonal floor (0,0),(1,3)={2,7}, diagonal roof (0,3),(1,0)={2,7,6} -> elim 6 at common peer (0,1)
+    b5, c5 = _make_board_and_cands({
+        (0, 0): {2, 7},
+        (1, 3): {2, 7},
+        (0, 3): {2, 7, 6},
+        (1, 0): {2, 7, 6},
+        (0, 1): {6, 8},
+    })
+    h5 = he._find_unique_rectangle_diabolical(b5, c5, has_unique_solution=True)
+    assert h5 is not None and h5["strategy_id"] == "unique_rectangle_5"
+    _assert_valid_hint_schema(h5)
+    assert _elims_to_dict(h5) == {(0, 1): {6}}
+
+    # UR Type 6: diagonal floor (0,0),(1,3)={2,7}, diagonal roof (0,3)={2,7,4},(1,0)={2,7,5}, strong links on 2 in rows/cols
+    b6, c6 = _make_board_and_cands({
+        (0, 0): {2, 7},
+        (1, 3): {2, 7},
+        (0, 3): {2, 7, 4},
+        (1, 0): {2, 7, 5},
+        (0, 8): {4, 7},  # breaks strong link on 7, keeps strong links on 2 clean
+        (1, 8): {5, 7},
+    })
+    h6 = he._find_unique_rectangle_diabolical(b6, c6, has_unique_solution=True)
+    assert h6 is not None and h6["strategy_id"] == "unique_rectangle_6"
+    _assert_valid_hint_schema(h6)
+    assert _elims_to_dict(h6) == {(0, 3): {2}, (1, 0): {2}}
+
+    # Hidden UR Type 1: single bi-value corner (0,0)={2,7}, strong links on 7 in Row B & Col 4 -> elim 2 at (1,3)
+    bh1, ch1 = _make_board_and_cands({
+        (0, 0): {2, 7},
+        (0, 3): {2, 7, 4},
+        (1, 0): {2, 7, 5},
+        (1, 3): {2, 7, 8},
+        (1, 8): {2, 4},
+        (5, 3): {2, 5},
+    })
+    hh1 = he._find_unique_rectangle_diabolical(bh1, ch1, has_unique_solution=True)
+    assert hh1 is not None and hh1["strategy_id"] == "hidden_unique_rectangle"
+    _assert_valid_hint_schema(hh1)
+    assert _elims_to_dict(hh1) == {(1, 3): {2}}
+
+    # Hidden UR Type 2: 2 floor corners (0,0),(0,3)={2,7}, strong link on 7 in Col 1 only -> elim 2 at (1,3)
+    bh2, ch2 = _make_board_and_cands({
+        (0, 0): {2, 7},
+        (0, 3): {2, 7},
+        (1, 0): {2, 7, 4},
+        (1, 3): {2, 7, 5},
+        (1, 7): {7, 4},
+        (1, 8): {2, 4},
+        (5, 0): {2, 8},
+        (5, 3): {2, 7, 8},
+    })
+    hh2 = he._find_unique_rectangle_diabolical(bh2, ch2, has_unique_solution=True)
+    assert hh2 is not None and hh2["strategy_id"] == "hidden_unique_rectangle"
+    _assert_valid_hint_schema(hh2)
+    assert _elims_to_dict(hh2) == {(1, 3): {2}}
+
+
+def test_jellyfish_and_irreducibility() -> None:
+    # Irreducible 4x4 row-based Jellyfish on digit 6 across Rows A, C, F, H in Cols 1, 3, 6, 8
+    board, cands = _make_board_and_cands({
+        (0, 0): {6, 1}, (0, 2): {6, 2},
+        (2, 2): {6, 3}, (2, 5): {6, 4},
+        (5, 5): {6, 1}, (5, 7): {6, 2},
+        (7, 7): {6, 3}, (7, 0): {6, 4},
+        (4, 0): {6, 5, 8},
+    })
+    hint = he._find_fish(board, cands, 4)
+    assert hint is not None
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "jellyfish"
+    assert hint["tier"] == "Diabolical"
+    assert _elims_to_dict(hint) == {(4, 0): {6}}
+
+    # Reducible negative test: two disconnected 2x2 X-Wings must NOT be reported as a Jellyfish
+    red_b, red_c = _make_board_and_cands({
+        (0, 0): {6, 1}, (0, 1): {6, 2},
+        (1, 0): {6, 3}, (1, 1): {6, 4},
+        (3, 3): {6, 1}, (3, 4): {6, 2},
+        (4, 3): {6, 3}, (4, 4): {6, 4},
+        (7, 0): {6, 5},
+    })
+    assert he._find_fish(red_b, red_c, 4) is None
+
+
+def test_finned_and_sashimi_fish() -> None:
+    # Finned X-Wing (Diabolical)
+    b1, c1 = _make_board_and_cands({
+        (0, 0): {5, 1}, (0, 3): {5, 2},
+        (3, 0): {5, 3}, (3, 3): {5, 4}, (3, 4): {5, 6},  # fin (3,4) in Box 5
+        (4, 3): {5, 8},  # Box 5 on Col 4 -> eliminated!
+    })
+    h1 = he._find_finned_fish(b1, c1, 2)
+    assert h1 is not None and h1["strategy_id"] == "finned_x_wing" and h1["tier"] == "Diabolical"
+    _assert_valid_hint_schema(h1)
+    assert _elims_to_dict(h1) == {(4, 3): {5}}
+
+    # Sashimi X-Wing (missing corner (3,3))
+    b2, c2 = _make_board_and_cands({
+        (0, 0): {5, 1}, (0, 3): {5, 2},
+        (3, 0): {5, 3}, (3, 4): {5, 6},
+        (4, 3): {5, 8},
+    })
+    h2 = he._find_finned_fish(b2, c2, 2)
+    assert h2 is not None and h2["strategy_id"] == "sashimi_x_wing" and h2["tier"] == "Diabolical"
+    _assert_valid_hint_schema(h2)
+    assert _elims_to_dict(h2) == {(4, 3): {5}}
+
+    # Finned Swordfish (Extreme)
+    b3, c3 = _make_board_and_cands({
+        (0, 0): {4, 1}, (0, 3): {4, 2},
+        (2, 3): {4, 3}, (2, 6): {4, 5},
+        (6, 0): {4, 6}, (6, 6): {4, 7}, (6, 7): {4, 8},  # fin (6,7) in Box 9
+        (7, 6): {4, 2},  # Box 9 on Col 7 -> eliminated!
+    })
+    h3 = he._find_finned_fish(b3, c3, 3)
+    assert h3 is not None and h3["strategy_id"] == "finned_swordfish" and h3["tier"] == "Extreme"
+    _assert_valid_hint_schema(h3)
+    assert _elims_to_dict(h3) == {(7, 6): {4}}
+
+    # Sashimi Swordfish (missing corner (6,6))
+    b4, c4 = _make_board_and_cands({
+        (0, 0): {4, 1}, (0, 3): {4, 2},
+        (2, 3): {4, 3}, (2, 6): {4, 5},
+        (6, 0): {4, 6}, (6, 7): {4, 8},
+        (7, 6): {4, 2},
+    })
+    h4 = he._find_finned_fish(b4, c4, 3)
+    assert h4 is not None and h4["strategy_id"] == "sashimi_swordfish" and h4["tier"] == "Extreme"
+    _assert_valid_hint_schema(h4)
+    assert _elims_to_dict(h4) == {(7, 6): {4}}
+
+
+def test_x_cycles_rules_1_2_3() -> None:
+    # Rule 1 (Continuous Loop): (0,0)==(0,4)--(4,4)==(4,0)--(0,0) on digit 3 -> elim 3 at (7,0) and (7,4)
+    b1, c1 = _make_board_and_cands({
+        (0, 0): {3, 1}, (0, 4): {3, 2},
+        (4, 4): {3, 4}, (4, 0): {3, 5},
+        (7, 0): {3, 6}, (7, 4): {3, 7},
+    })
+    h1 = he._find_x_cycle(b1, c1)
+    assert h1 is not None and h1["strategy_id"] == "x_cycle_continuous"
+    _assert_valid_hint_schema(h1)
+    assert _elims_to_dict(h1) == {(7, 0): {3}, (7, 4): {3}}
+
+    # Rule 2 (Strong-Strong Discontinuity -> Placement!): A1==A6--F6==F3--C3==A1 places 3 at A1 (0,0)
+    b2, c2 = _make_board_and_cands({
+        (0, 0): {3, 1}, (0, 5): {3, 2},
+        (5, 5): {3, 4}, (5, 2): {3, 5},
+        (2, 2): {3, 6},
+        (7, 5): {3, 7}, (8, 2): {3, 8},
+        (4, 0): {3, 7}, (6, 0): {3, 8},
+    })
+    h2 = he._find_x_cycle(b2, c2)
+    assert h2 is not None and h2["strategy_id"] == "x_cycle_strong" and h2["move_kind"] == "placement"
+    _assert_valid_hint_schema(h2)
+    assert _placements_to_dict(h2) == {(0, 0): 3}
+
+    # Rule 3 (Weak-Weak Discontinuity / 6-cell X-Chain): (0,0)==(0,4)--(4,4)==(4,7)--(7,7)==(7,1) -> elim 3 at (2,1)
+    # Every house other than Rows A, E, H has != 2 spots for 3, so only this 6-cell chain exists.
+    b3, c3 = _make_board_and_cands({
+        (0, 0): {3, 1}, (0, 4): {3, 2},
+        (4, 4): {3, 4}, (4, 7): {3, 5},
+        (7, 7): {3, 6}, (7, 1): {3, 7},
+        (2, 1): {3, 8},  # target seeing both (0,0) in Box 1 and (7,1) in Col 2!
+        # Fillers (placed so no stray 2-spot row/col/box strong link exists):
+        (2, 2): {3, 8}, (2, 4): {3, 1}, (2, 5): {3, 1}, (2, 7): {3, 2},
+        (5, 1): {3, 6}, (5, 2): {3, 7}, (5, 5): {3, 8},
+        (3, 0): {3, 5}, (3, 3): {3, 5}, (3, 6): {3, 5},
+        (5, 8): {3, 5}, (6, 0): {3, 5}, (6, 3): {3, 5}, (6, 5): {3, 5}, (6, 8): {3, 5},
+        (8, 2): {3, 5}, (8, 3): {3, 5}, (8, 5): {3, 5}, (8, 8): {3, 5},
+    })
+    h3 = he._find_x_cycle(b3, c3)
+    assert h3 is not None and h3["strategy_id"] == "x_cycle_weak"
+    _assert_valid_hint_schema(h3)
+    assert _elims_to_dict(h3) == {(2, 1): {3}, (6, 0): {3}}
+
+
+def test_3d_medusa() -> None:
+    # Rule 4/5 (Multi-digit coloring): (0,0)={1,2}, Row A strong on 2 -> (0,5)={2,3}, Col 6 strong on 3 -> (4,5)={3,1}
+    # Coloring: color0 = {(0,0,1), (0,5,2), (4,5,3)}, color1 = {(0,0,2), (0,5,3), (4,5,1)}
+    # Target (4,0)={1, 7} sees (0,0,1) [color0] and (4,5,1) [color1] -> eliminates 1 at (4,0)!
+    b1, c1 = _make_board_and_cands({
+        (0, 0): {1, 2},
+        (0, 5): {2, 3},
+        (4, 5): {3, 1},
+        (4, 0): {1, 7},
+        (7, 0): {1, 8},  # keeps Col 1 non-strong on 1
+        (4, 8): {1, 6},  # keeps Row E non-strong on 1
+    })
+    h1 = he._find_3d_medusa(b1, c1)
+    assert h1 is not None and h1["strategy_id"] == "medusa_3d" and h1["tier"] == "Diabolical"
+    _assert_valid_hint_schema(h1)
+    assert (4, 0) in _elims_to_dict(h1) and 1 in _elims_to_dict(h1)[(4, 0)]
+
+    # Rule 1 (Twice in a Cell): (0,0)={1,2} == (0,4)={2,3} == (4,4)={3,4} == (4,0)={4,5} == ...
+    # Simpler: (0,0)={1,2,3} where Row A strong on 1 -> (0,5)={1,2}, Col 6 strong on 2 -> (4,5)={2,3}, Row E strong on 3 -> (4,0)={3,1}, Col 1 strong on 1?
+    # Clean Rule 2 (Twice in a Unit): (0,0)={1,2}, Row A strong on 2 -> (0,4)={2,3}, Col 5 strong on 3 -> (4,4)={3,1}, Row E strong on 1 -> (4,0)={1,5}
+    # color0 = {(0,0,1), (0,4,2), (4,4,3), (4,0,1)} -> (0,0,1) and (4,0,1) share Col 1 -> entire color0 eliminated!
+    b2, c2 = _make_board_and_cands({
+        (0, 0): {1, 2},
+        (0, 4): {2, 3},
+        (4, 4): {3, 1},
+        (4, 0): {1, 5, 6},
+        (7, 0): {1, 8},
+    })
+    h2 = he._find_3d_medusa(b2, c2)
+    assert h2 is not None and h2["strategy_id"] == "medusa_3d"
+    _assert_valid_hint_schema(h2)
+    el2 = _elims_to_dict(h2)
+    assert (0, 0) in el2 and 1 in el2[(0, 0)] and (4, 0) in el2 and 1 in el2[(4, 0)]
+
+
+def test_wxyz_wing() -> None:
+    board, cands = _make_board_and_cands({
+        (0, 0): {1, 2, 3, 4},
+        (0, 1): {1, 2},
+        (1, 0): {1, 3},
+        (0, 5): {1, 4},
+        (0, 2): {1, 7},  # sees all four 1-holders!
+    })
+    hint = he._find_wxyz_wing(board, cands)
+    assert hint is not None
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "wxyz_wing"
+    assert hint["tier"] == "Diabolical"
+    assert _elims_to_dict(hint) == {(0, 2): {1}}
+
+
+def test_sue_de_coq() -> None:
+    board, cands = _make_board_and_cands({
+        (0, 0): {1, 2, 3},
+        (0, 1): {2, 3, 4},
+        (0, 5): {1, 2},
+        (1, 2): {3, 4},
+        (0, 8): {1, 2, 7},  # Row A outside Box 1
+        (2, 0): {3, 4, 8},  # Box 1 outside Row A
+    })
+    hint = he._find_sue_de_coq(board, cands)
+    assert hint is not None
+    _assert_valid_hint_schema(hint)
+    assert hint["strategy_id"] == "sue_de_coq"
+    assert hint["tier"] == "Extreme"
+    assert _elims_to_dict(hint) == {(0, 8): {1, 2}, (2, 0): {3, 4}}
+
+
+def test_als_xz_and_als_xy_wing() -> None:
+    # Singly-Linked ALS-XZ: ALS A {(0,0),(0,1)}={1,2,3}, ALS B {(3,0),(3,5)}={1,3,4}, RCC=1, Z=3 -> elim 3 at (0,5)
+    b1, c1 = _make_board_and_cands({
+        (0, 0): {1, 2}, (0, 1): {2, 3},
+        (3, 0): {1, 4}, (3, 5): {3, 4},
+        (0, 5): {3, 7},
+    })
+    h1 = he._find_als_xz(b1, c1)
+    assert h1 is not None and h1["strategy_id"] == "als_xz" and h1["tier"] == "Extreme"
+    _assert_valid_hint_schema(h1)
+    assert _elims_to_dict(h1) == {(0, 5): {3}}
+
+    # Doubly-Linked ALS-XZ: ALS A {(0,0),(0,1)}={1,2,5}, ALS B {(3,0),(3,1)}={1,2,6}, RCCs={1,2}
+    b2, c2 = _make_board_and_cands({
+        (0, 0): {1, 5}, (0, 1): {2, 5},
+        (3, 0): {1, 6}, (3, 1): {2, 6},
+        (0, 7): {5, 8}, (3, 7): {6, 8}, (6, 0): {1, 8},
+    })
+    h2 = he._find_als_xz(b2, c2)
+    assert h2 is not None and h2["strategy_id"] == "als_xz"
+    _assert_valid_hint_schema(h2)
+    assert _elims_to_dict(h2) == {(0, 7): {5}, (3, 7): {6}, (6, 0): {1}}
+
+    # ALS-XY-Wing: Hinge C {(0,0),(0,1)}={1,2,5}, Pincer A {(4,0),(4,2)}={1,3,6}, Pincer B {(0,6),(1,6)}={2,3,7} -> elim 3 at (4,6)
+    b3, c3 = _make_board_and_cands({
+        (0, 0): {1, 5}, (0, 1): {2, 5},
+        (4, 0): {1, 3}, (4, 2): {3, 6},
+        (0, 6): {2, 3}, (1, 6): {3, 7},
+        (4, 6): {3, 8},
+    })
+    h3 = he._find_als_xy_wing(b3, c3)
+    assert h3 is not None and h3["strategy_id"] == "als_xy_wing" and h3["tier"] == "Extreme"
+    _assert_valid_hint_schema(h3)
+    assert _elims_to_dict(h3) == {(4, 6): {3}}
+
+
+def test_aic_and_grouped_aic() -> None:
+    # AIC Type 2: A1(1)==A6(1)--A6(2)==E6(2)--E6(3)==E1(3) -> A1 and E1 see each other -> elim 3 from A1, 1 from E1
+    b1, c1 = _make_board_and_cands({
+        (0, 0): {1, 3, 7},
+        (0, 5): {1, 2, 6},
+        (4, 5): {2, 3, 8},
+        (4, 0): {1, 3, 5},
+        (7, 0): {1, 4},  # keeps Col 1 non-strong on 1
+        (8, 0): {3, 4},  # keeps Col 1 non-strong on 3
+    })
+    h1 = he._find_aic(b1, c1, allow_groups=False)
+    assert h1 is not None and h1["strategy_id"] == "aic" and h1["tier"] == "Extreme"
+    _assert_valid_hint_schema(h1)
+    assert _elims_to_dict(h1) == {(0, 0): {3}, (4, 0): {1}}
+
+    # Grouped AIC: A1(4)==(A4/A5)(4)--C6(4)==G6(4) -> eliminates 4 from G1 (6,0)
+    b2, c2 = _make_board_and_cands({
+        (0, 0): {4, 1},
+        (0, 3): {4, 2},
+        (0, 4): {4, 3},
+        (2, 5): {4, 5},
+        (6, 5): {4, 6},
+        (6, 0): {4, 8},
+        (3, 0): {4, 7},  # Col 1 has 3 spots
+        (1, 3): {4, 7},  # Box 2 has 4 spots (no stray Box 2 strong link, Row B has 1 spot)
+        (2, 8): {4, 7}, (2, 7): {4, 7},  # Row C has 3 spots
+        (6, 8): {4, 7},  # Row G has 3 spots
+    })
+    h2 = he._find_aic(b2, c2, allow_groups=True)
+    assert h2 is not None and h2["strategy_id"] == "grouped_aic" and h2["tier"] == "Extreme"
+    _assert_valid_hint_schema(h2)
+    assert _elims_to_dict(h2) == {(6, 0): {4}}
+
+
+def test_diabolical_extreme_generation_soundness_and_latency() -> None:
+    random.seed(12345)
+    max_hint_dt = 0.0
+    for diff in ("diabolical", "extreme"):
+        game = SudokuGame(difficulty=diff)
+        work = [row[:] for row in game.original_board]
+        sol = game.solution
+        cands = he._build_peer_candidates(work)
+        removals = [[[] for _ in range(9)] for _ in range(9)]
+        steps = 0
+        while not all(v != 0 for row in work for v in row) and steps < 250:
+            t0 = time.perf_counter()
+            hint = he.get_next_hint(work, game.original_board, manual_removals=removals)
+            dt = time.perf_counter() - t0
+            if dt > max_hint_dt:
+                max_hint_dt = dt
+            _assert_valid_hint_schema(hint)
+            if hint["move_kind"] == "extreme_fallback":
+                break
+            comp = hint["expected_completion"]
+            for p in comp["placements"]:
+                pr, pc = p["cell"]
+                d = p["digit"]
+                assert sol[pr][pc] == d, f"Unsound placement {hint['strategy_id']}: ({pr},{pc})={d} != {sol[pr][pc]}"
+                work[pr][pc] = d
+                cands[pr][pc].clear()
+                for qr, qc in he.PEERS[(pr, pc)]:
+                    cands[qr][qc].discard(d)
+            for e in comp["eliminations"]:
+                er, ec = e["cell"]
+                for d in e["digits"]:
+                    assert sol[er][ec] != d, f"Unsound elimination {hint['strategy_id']}: removed true {d} at ({er},{ec})"
+                    if d not in removals[er][ec]:
+                        removals[er][ec].append(d)
+                    cands[er][ec].discard(d)
+            steps += 1
+        assert steps > 0
+    print(f"  [latency] Max single get_next_hint latency across Diabolical+Extreme solves: {max_hint_dt * 1000:.1f}ms")
+    assert max_hint_dt < 0.10, f"Single get_next_hint call exceeded 100ms budget: {max_hint_dt:.3f}s"
+
+
 def run_all_tests() -> None:
     tests = [
         test_coordinate_notation,
@@ -1156,6 +1643,21 @@ def run_all_tests() -> None:
         test_pencil_marks_respected_by_get_next_hint,
         test_ur_partial_roof_and_hidden_single_mixed_prose,
         test_clue_mismatch_dead_end_and_xy_chain_dos_guard,
+        test_locked_triple,
+        test_turbot_fish,
+        test_chute_remote_pairs,
+        test_remote_pairs,
+        test_avoidable_rectangles_and_given_guard,
+        test_unique_rectangle_types_3_5_6_and_hidden_ur,
+        test_jellyfish_and_irreducibility,
+        test_finned_and_sashimi_fish,
+        test_x_cycles_rules_1_2_3,
+        test_3d_medusa,
+        test_wxyz_wing,
+        test_sue_de_coq,
+        test_als_xz_and_als_xy_wing,
+        test_aic_and_grouped_aic,
+        test_diabolical_extreme_generation_soundness_and_latency,
     ]
     for fn in tests:
         fn()

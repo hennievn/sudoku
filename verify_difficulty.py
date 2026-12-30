@@ -32,9 +32,11 @@ def test_invalid_difficulty_raises():
     raise AssertionError("Expected ValueError for invalid difficulty")
 
 
-def test_easy_medium_hard_generation():
-    for diff in ("easy", "medium", "hard"):
+def test_all_difficulty_levels_generation():
+    for diff in ("easy", "medium", "hard", "diabolical", "extreme"):
+        t0 = time.perf_counter()
         game = SudokuGame(difficulty=diff)
+        elapsed = time.perf_counter() - t0
         clues = _count_clues(game.original_board)
         assert _is_valid_solution(game.solution), f"{diff} solution is invalid"
         for r in range(9):
@@ -43,11 +45,12 @@ def test_easy_medium_hard_generation():
                 if orig != 0:
                     assert orig == game.solution[r][c], f"{diff} clue mismatch at ({r},{c})"
         is_basic, steps, _ = game._solve_basic(game.original_board)
-        print(f"[{diff}] clues={clues}, is_basic={is_basic}, basic_steps={steps}")
-        if diff == "hard":
-            assert not is_basic, f"Generated 'hard' puzzle was solvable by basic methods in {steps} steps."
+        print(f"[{diff}] clues={clues}, is_basic={is_basic}, basic_steps={steps}, elapsed={elapsed:.3f}s")
+        assert elapsed < 2.0, f"{diff} puzzle generation too slow: {elapsed:.3f}s"
+        if diff in ("hard", "diabolical", "extreme"):
+            assert not is_basic, f"Generated '{diff}' puzzle was solvable by basic singles in {steps} steps."
         else:
-            assert is_basic, f"Generated '{diff}' puzzle was not solvable by basic methods."
+            assert is_basic, f"Generated '{diff}' puzzle was not solvable by basic singles."
 
 
 def test_mrv_fallback_generation():
@@ -65,5 +68,5 @@ def test_mrv_fallback_generation():
 if __name__ == "__main__":
     test_invalid_difficulty_raises()
     test_mrv_fallback_generation()
-    test_easy_medium_hard_generation()
+    test_all_difficulty_levels_generation()
     print("All difficulty & solver verification tests passed!")

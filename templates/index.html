@@ -209,27 +209,34 @@
                 </ul>
 
                 <h3>Sudoku Strategy Guide:</h3>
-                <p>Sudoku is a logic-based number-placement puzzle: fill every Row (<b>A&ndash;J</b>, skipping I), Column (<b>1&ndash;9</b>), and 3&times;3 Box (<b>Box 1&ndash;9</b>) with digits 1&ndash;9 without repetition. Our Strategy Coach checks techniques in the same order as SudokuWiki:</p>
+                <p>Sudoku is a logic-based number-placement puzzle: fill every Row (<b>A&ndash;J</b>, skipping I), Column (<b>1&ndash;9</b>), and 3&times;3 Box (<b>Box 1&ndash;9</b>) with digits 1&ndash;9 without repetition. Our Strategy Coach checks <b>39 human strategy families</b> in SudokuWiki order using colorblind-safe shapes and colors: <b>solid blue</b> (pattern cells), <b>dashed amber</b> (pivot/hinge/fin cells), <b>double-ring purple</b> (action target cell), <b>blue square</b> (keep candidate), and <b>crossed-out vermilion pill</b> (eliminate candidate).</p>
 
                 <h4>Basic Strategies:</h4>
                 <ul>
-                    <li><b>Last Digit (Full House) &amp; Singles:</b> Find a house with 8 cells filled, a <i>Hidden Single</i> where a digit only fits one cell in a Box/Row/Column (scanning &amp; cross-hatching), or a <i>Naked Single</i> where peer clues leave only one candidate in a cell.</li>
-                    <li><b>Naked &amp; Hidden Pairs / Triples:</b> Two (or three) cells in a house restricted to the same two (or three) candidates lock those digits inside them and eliminate candidates elsewhere.</li>
-                    <li><b>Intersection Removal (Pointing Pairs/Triples &amp; Box/Line Reduction):</b> When a candidate inside a Box lies on one line, remove it along that line outside the Box; conversely, when a candidate on a line lies inside one Box, remove it from the rest of that Box.</li>
+                    <li><b>Last Digit (Full House) &amp; Singles:</b> Find a house with 8 cells filled, a <i>Hidden Single</i> where a digit only fits one cell in a Box/Row/Column, or a <i>Naked Single</i> where peer clues leave only one candidate.</li>
+                    <li><b>Naked, Locked &amp; Hidden Pairs / Triples:</b> Two or three cells restricted to the same two or three candidates lock those digits inside them (and eliminate in both houses when confined to a Box/Line intersection).</li>
+                    <li><b>Intersection Removal (Pointing Pairs/Triples &amp; Box/Line Reduction):</b> Candidates aligned inside a Box eliminate along the shared line; candidates on a line confined to one Box eliminate elsewhere in that Box.</li>
                 </ul>
 
                 <h4>Tough Strategies:</h4>
                 <ul>
-                    <li><b>Fish (X-Wing &amp; Swordfish):</b> Two (or three) parallel lines where a digit appears only in the same two (or three) perpendicular lines, eliminating it elsewhere in those cover lines.</li>
-                    <li><b>Wings (Y-Wing, XYZ-Wing &amp; W-Wing):</b> Bi-value (or tri-value) hinge and pincer cells that force a shared candidate in at least one wing, eliminating it from common peers.</li>
-                    <li><b>Single-Digit Chains (Skyscraper, 2-String Kite, Empty Rectangle &amp; Simple Colouring):</b> Conjugate strong links on one digit that eliminate candidates seeing both ends of a chain or colliding within a house.</li>
-                    <li><b>Uniqueness (BUG+1 &amp; Unique Rectangles) &amp; Quads:</b> Deductions using the guarantee that every valid Sudoku has exactly one solution, plus 4-cell Naked/Hidden Quads.</li>
+                    <li><b>Fish (X-Wing &amp; Swordfish) &amp; Quads:</b> Parallel 2&times;2 or 3&times;3 candidate grids that lock a digit into cover lines, plus 4-cell Naked and Hidden Quads.</li>
+                    <li><b>Wings (Y-Wing, XYZ-Wing &amp; W-Wing):</b> Bi-value or tri-value hinge and pincer cells that force a shared candidate in at least one wing.</li>
+                    <li><b>Single-Digit &amp; Remote Chains:</b> Skyscraper, 2-String Kite, Turbot Fish (Crane), Empty Rectangle, Simple Colouring (Rules 2 &amp; 4), Remote Pairs, and Chute Remote Pairs.</li>
+                    <li><b>Uniqueness (BUG+1, Unique Rectangles Types 1/2/4 &amp; Avoidable Rectangles Types 1/2):</b> Deductions preventing deadly 2-solution swaps using unsolved pairs or player-solved non-given cells.</li>
                 </ul>
 
-                <h4>Diabolical &amp; Extreme Strategies:</h4>
+                <h4>Diabolical Strategies:</h4>
                 <ul>
-                    <li><b>XY-Chains:</b> Alternating chains of bi-value cells linking two endpoints on the same candidate to eliminate it from cells seeing both ends.</li>
-                    <li><b>Extreme Chains:</b> For rare patterns beyond XY-Chains (such as Alternating Inference Chains or Forcing Chains), use <b>Open in SudokuWiki</b> right from the Hint card.</li>
+                    <li><b>Advanced Uniqueness &amp; Fish:</b> Unique Rectangles (Types 3, 5 &amp; 6), Hidden Unique Rectangles (Types 1 &amp; 2), Jellyfish (4&times;4), and Finned / Sashimi X-Wing.</li>
+                    <li><b>Deep Chains, Colouring &amp; Bent Quads:</b> X-Cycles (Continuous Loops &amp; Strong/Weak Discontinuities), XY-Chains, 3D Medusa (multi-digit 2-coloring Rules 1&ndash;6), and WXYZ-Wings.</li>
+                </ul>
+
+                <h4>Extreme Strategies:</h4>
+                <ul>
+                    <li><b>Finned / Sashimi Swordfish &amp; Sue de Coq:</b> 3&times;3 finned fish patterns and Two-Sector Disjoint Subsets at Box/Line intersections.</li>
+                    <li><b>Almost Locked Sets &amp; Inference Chains:</b> ALS-XZ (Singly &amp; Doubly Linked), ALS-XY-Wing, Alternating Inference Chains (AIC Types 1 &amp; 2), and Grouped AIC.</li>
+                    <li><b>Forcing Nets / Exocet Bridge:</b> For rare puzzles beyond Grouped AIC, click <b>Open in SudokuWiki</b> right from the Hint card.</li>
                 </ul>
             </div>
         </div>
@@ -254,6 +261,8 @@
             <button type="button" id="easy-difficulty-btn" aria-label="Select easy difficulty">Easy</button>
             <button type="button" id="medium-difficulty-btn" aria-label="Select medium difficulty">Medium</button>
             <button type="button" id="hard-difficulty-btn" aria-label="Select hard difficulty">Hard</button>
+            <button type="button" id="diabolical-difficulty-btn" aria-label="Select diabolical difficulty">Diabolical</button>
+            <button type="button" id="extreme-difficulty-btn" aria-label="Select extreme difficulty">Extreme</button>
         </div>
     </div>
 

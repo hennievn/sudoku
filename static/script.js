@@ -80,6 +80,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const easyDifficultyBtn = document.getElementById('easy-difficulty-btn');
     const mediumDifficultyBtn = document.getElementById('medium-difficulty-btn');
     const hardDifficultyBtn = document.getElementById('hard-difficulty-btn');
+    const diabolicalDifficultyBtn = document.getElementById('diabolical-difficulty-btn');
+    const extremeDifficultyBtn = document.getElementById('extreme-difficulty-btn');
     const pencilIcon = document.getElementById('pencil-icon');
     const penIcon = document.getElementById('pen-icon');
     const backspaceIcon = document.getElementById('backspace-icon');
@@ -213,6 +215,8 @@ document.addEventListener('DOMContentLoaded', () => {
         easyDifficultyBtn.disabled = isLoading;
         mediumDifficultyBtn.disabled = isLoading;
         hardDifficultyBtn.disabled = isLoading;
+        if (diabolicalDifficultyBtn) diabolicalDifficultyBtn.disabled = isLoading;
+        if (extremeDifficultyBtn) extremeDifficultyBtn.disabled = isLoading;
 
         hintBtn.disabled = editDisabled;
         nextHintBtn.disabled = editDisabled;
@@ -537,7 +541,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 return false;
             }
 
-            currentDifficulty = ['easy', 'medium', 'hard'].includes(saved.difficulty) ? saved.difficulty : 'hard';
+            currentDifficulty = ['easy', 'medium', 'hard', 'diabolical', 'extreme'].includes(saved.difficulty)
+                ? saved.difficulty
+                : 'hard';
             board = saved.board.map(row => [...row]);
             originalBoard = saved.originalBoard.map(row => [...row]);
             solution = saved.solution.map(row => [...row]);
@@ -713,6 +719,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         hintStrategyNameEl.textContent = activeHint.strategy_name || 'Next Move Hint';
         hintTierBadgeEl.textContent = activeHint.tier || '';
+        hintTierBadgeEl.dataset.tier = (activeHint.tier || '').toLowerCase();
         hintTierBadgeEl.hidden = !activeHint.tier;
 
         if (activeHint.move_kind === 'extreme_fallback') {
@@ -1723,6 +1730,12 @@ document.addEventListener('DOMContentLoaded', () => {
     easyDifficultyBtn.addEventListener('click', () => { if (!isLoading) newGame('easy'); });
     mediumDifficultyBtn.addEventListener('click', () => { if (!isLoading) newGame('medium'); });
     hardDifficultyBtn.addEventListener('click', () => { if (!isLoading) newGame('hard'); });
+    if (diabolicalDifficultyBtn) {
+        diabolicalDifficultyBtn.addEventListener('click', () => { if (!isLoading) newGame('diabolical'); });
+    }
+    if (extremeDifficultyBtn) {
+        extremeDifficultyBtn.addEventListener('click', () => { if (!isLoading) newGame('extreme'); });
+    }
 
     difficultyModalCloseBtn.addEventListener('click', () => {
         if (isGameActive() && !isLoading) {

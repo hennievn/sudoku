@@ -2,11 +2,11 @@
 
 A fast, accessible Sudoku web application designed to run locally or on a public VPS.
 
-The backend uses `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for puzzle generation alongside a pure-Python strategy engine ([hint_engine.py](hint_engine.py)) covering 21 SudokuWiki strategies, singles grading, and MRV backtracking solving, paired with a responsive, WCAG-checked Vanilla JS and CSS frontend.
+The backend uses `sudokutools` ([github.com/messersm/sudokutools](https://github.com/messersm/sudokutools)) for puzzle generation alongside a pure-Python strategy engine ([hint_engine.py](hint_engine.py)) covering **39 human SudokuWiki strategy families**, tiered difficulty grading (**Easy, Medium, Hard, Diabolical, Extreme**), and MRV backtracking solving, paired with a responsive, WCAG-checked Vanilla JS and CSS frontend.
 
-* **Layouts & Coordinates**: Responsive Portrait (`6×3` keypad) and Landscape (`2-column` with `3×6` or compact `6×3` keypad, plus configurable Left-Handed `LH` / Right-Handed `RH` keypad placement in Settings) layouts with `A–J` row and `1–9` column grid coordinates.
-* **Strategy Coach & Controls**: Includes a 3-step progressive **Next Move Hint** coach (`Hint` / `M`) covering SudokuWiki Basic, Tough, and Diabolical strategies (with color-coded board/candidate highlights that lead without playing the move for you), **Auto-fill Pencil Marks** (`H`), automatic resume of unfinished puzzles via `localStorage`, visibility-aware timing, live rule-conflict highlighting, 100-step undo/redo, and peer-legal export to [SudokuWiki.org](https://www.sudokuwiki.org/).
-* **Keyboard & Accessibility**: Full roving-tabindex grid focus, Arrow-key navigation, dynamic cell ARIA labels, modal focus trapping, and light/dark themes with OS theme detection.
+* **Difficulty Levels & Layouts**: Five calibrated difficulty levels (`Easy`, `Medium`, `Hard`, `Diabolical`, `Extreme`) with responsive Portrait (`6×3` keypad) and Landscape (`2-column` with `3×6` or compact `6×3` keypad, plus configurable Left-Handed `LH` / Right-Handed `RH` keypad placement in Settings) layouts and `A–J` row / `1–9` column grid coordinates.
+* **Strategy Coach & Colorblind-Safe Highlights**: Includes a 3-step progressive **Next Move Hint** coach (`Hint` / `M`) covering **39 human strategy families** across Basic, Tough, Diabolical, and Extreme tiers (up through Sue de Coq, ALS-XZ, ALS-XY-Wing, AIC, and Grouped AIC — see [HINTS.md](HINTS.md) for the complete strategy-by-strategy guide). Board highlights use an Okabe-Ito colorblind-safe palette paired with distinct border shapes (solid, dashed, double-ring, dotted) and candidate pill shapes. Also includes **Auto-fill Pencil Marks** (`H`), automatic resume of unfinished puzzles via `localStorage`, visibility-aware timing, live rule-conflict highlighting, 100-step undo/redo, and peer-legal export to [SudokuWiki.org](https://www.sudokuwiki.org/).
+* **Keyboard & Accessibility**: Full roving-tabindex grid focus, Arrow-key navigation, dynamic cell ARIA labels, modal focus trapping, colorblind-accessible highlights, and light/dark themes with OS theme detection.
 
 ---
 
@@ -48,10 +48,10 @@ Open your browser and navigate to `http://127.0.0.1:8000` to play the game.
 Both test suites run with zero extra package installations (standard Python 3 + Node 22+/Google Chrome for real-browser E2E checks):
 
 ```bash
-# Offline strategy engine unit & soundness tests (all 21 SudokuWiki strategies)
+# Offline strategy engine unit & soundness tests (all 39 human strategy families)
 python3 test_hint_engine.py
 
-# Offline puzzle difficulty grader calibration check
+# Offline puzzle difficulty grader calibration check (Easy -> Extreme)
 python3 verify_difficulty.py
 
 # Full automated production test against https://sudoku.vanniekerks.net/
@@ -64,7 +64,7 @@ python3 test_production.py --browser-only
 python3 test_production.py --url http://127.0.0.1:8000
 ```
 
-A full production run makes only 4 `GET /api/new-game` calls total (staying well within the 20 requests / 60 seconds per-IP rate limit).
+A full production run makes only 6 `GET /api/new-game` calls total (staying well within the 20 requests / 60 seconds per-IP rate limit).
 
 ---
 

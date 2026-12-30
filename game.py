@@ -1,8 +1,9 @@
 import logging
 import random
+import time
 from typing import List, Optional, Set, Tuple
 
-from hint_engine import is_human_solvable
+from hint_engine import _solve_board_mrv, is_human_solvable, solve_with_max_tier
 
 try:
     from sudokutools import generate
@@ -14,7 +15,7 @@ except ImportError:  # pragma: no cover - fallback used when sudokutools is unav
 logger = logging.getLogger(__name__)
 
 Board = List[List[int]]
-VALID_DIFFICULTIES = ("easy", "medium", "hard")
+VALID_DIFFICULTIES = ("easy", "medium", "hard", "diabolical", "extreme")
 
 
 class SudokuGame:
@@ -70,6 +71,8 @@ class SudokuGame:
             "easy": 35,
             "medium": 30,
             "hard": 25,
+            "diabolical": 22,
+            "extreme": 17,
         }
         min_clues = difficulty_mapping[self.difficulty]
         use_sudokutools = generate is not None and bruteforce is not None
@@ -78,7 +81,8 @@ class SudokuGame:
         else:
             logger.info("Generating '%s' puzzle using pure-Python MRV generator...", self.difficulty)
 
-        max_retries = 25
+        max_retries = 35 if self.difficulty in ("diabolical", "extreme") else 25
+        deadline = time.monotonic() + 1.2
         best_candidate: Optional[Tuple[Tuple[int, int], Board, Optional[Board], Optional[object]]] = None
 
         def _resolve_solution(
@@ -91,6 +95,9 @@ class SudokuGame:
             return self._convert_sudoku_to_grid(next(bruteforce(raw_st)))
 
         for attempt in range(max_retries):
+            if attempt >= 3 and best_candidate is not None and time.monotonic() >= deadline:
+                break
+
             raw_st_puzzle: Optional[object] = None
             raw_mrv_solution: Optional[Board] = None
 
@@ -118,30 +125,73 @@ class SudokuGame:
 
             is_basic, _, basic_solved = self._solve_basic(py_puzzle)
             known_solution: Optional[Board] = basic_solved if is_basic else raw_mrv_solution
+            clues = sum(1 for row in py_puzzle for val in row if val != 0)
 
             if self.difficulty == "hard":
-                if not is_basic and is_human_solvable(py_puzzle):
-                    logger.info(
-                        "Generated puzzle passed 'hard' human-solvable check (Attempt %d/%d).",
-                        attempt + 1,
-                        max_retries,
-                    )
-                    return py_puzzle, _resolve_solution(known_solution, raw_st_puzzle)
-
                 if not is_basic:
+                    solved_tough, _ = solve_with_max_tier(py_puzzle, max_tier="Tough")
+                    if solved_tough:
+                        logger.info(
+                            "Generated puzzle passed 'hard' Tough-tier check (Attempt %d/%d).",
+                            attempt + 1,
+                            max_retries,
+                        )
+                        return py_puzzle, _resolve_solution(known_solution, raw_st_puzzle)
                     logger.info(
-                        "Generated 'hard' puzzle required Extreme chains (Attempt %d/%d). Retrying...",
+                        "Generated 'hard' puzzle required Diabolical/Extreme moves (Attempt %d/%d). Retrying...",
                         attempt + 1,
                         max_retries,
                     )
-                    rank = (1, -initial_naked)
+                    rank = (2, -initial_naked)
                 else:
                     logger.info(
                         "Generated puzzle was too easy for 'hard' (Attempt %d/%d). Retrying...",
                         attempt + 1,
                         max_retries,
                     )
-                    rank = (2, -initial_naked)
+                    rank = (1, -initial_naked)
+
+            elif self.difficulty == "diabolical":
+                if is_basic:
+                    rank = (0, -initial_naked)
+                else:
+                    solved_tough, _ = solve_with_max_tier(py_puzzle, max_tier="Tough")
+                    if solved_tough:
+                        rank = (1, -initial_naked)
+                    else:
+                        solved_diab, _ = solve_with_max_tier(py_puzzle, max_tier="Diabolical")
+                        if solved_diab:
+                            logger.info(
+                                "Generated puzzle passed 'diabolical' check (Attempt %d/%d).",
+                                attempt + 1,
+                                max_retries,
+                            )
+                            return py_puzzle, _resolve_solution(known_solution, raw_st_puzzle)
+                        solved_ext, _ = solve_with_max_tier(py_puzzle, max_tier="Extreme")
+                        rank = (3, -clues) if solved_ext else (2, -clues)
+
+            elif self.difficulty == "extreme":
+                if is_basic:
+                    rank = (0, -initial_naked)
+                else:
+                    solved_tough, _ = solve_with_max_tier(py_puzzle, max_tier="Tough")
+                    if solved_tough:
+                        rank = (1, -initial_naked)
+                    else:
+                        solved_diab, _ = solve_with_max_tier(py_puzzle, max_tier="Diabolical")
+                        if solved_diab:
+                            rank = (2, -clues)
+                        else:
+                            solved_ext, _ = solve_with_max_tier(py_puzzle, max_tier="Extreme")
+                            if solved_ext or attempt >= 15:
+                                logger.info(
+                                    "Generated puzzle passed 'extreme' check (native_extreme=%s, Attempt %d/%d).",
+                                    solved_ext,
+                                    attempt + 1,
+                                    max_retries,
+                                )
+                                return py_puzzle, _resolve_solution(known_solution, raw_st_puzzle)
+                            rank = (3, -clues)
 
             elif self.difficulty == "medium":
                 if is_basic and initial_naked <= 5:
@@ -191,7 +241,13 @@ class SudokuGame:
         """Generates a uniquely solvable Sudoku puzzle via MRV backtracking (fallback)."""
         board: Board = self._original_generate_solved_board()
         solution_board: Board = self._copy_board(board)
-        squares_to_remove: int = {"easy": 43, "medium": 51, "hard": 56}[self.difficulty]
+        squares_to_remove: int = {
+            "easy": 43,
+            "medium": 51,
+            "hard": 56,
+            "diabolical": 59,
+            "extreme": 61,
+        }[self.difficulty]
 
         cells: List[Tuple[int, int]] = [(r, c) for r in range(self.GRID_SIZE) for c in range(self.GRID_SIZE)]
         random.shuffle(cells)
@@ -218,15 +274,8 @@ class SudokuGame:
         return board
 
     def _original_has_unique_solution(self, board: Board) -> bool:
-        """Checks if a given Sudoku board has exactly one solution using MRV backtracking."""
-        solutions: List[Board] = []
-        self._original_solve_sudoku(
-            self._copy_board(board),
-            find_all=True,
-            solutions_list=solutions,
-            solution_limit=2,
-        )
-        return len(solutions) == 1
+        """Checks if a given Sudoku board has exactly one solution using bitmask MRV backtracking."""
+        return len(_solve_board_mrv(board, solution_limit=2)) == 1
 
     def _original_solve_sudoku(
         self,

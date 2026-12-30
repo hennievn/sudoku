@@ -10,7 +10,7 @@ Runs two layers:
 
 Rate-limit hygiene:
   Production enforces 20 requests / 60s per IP on GET /api/new-game.
-  A full run uses only 4 GET /api/new-game requests total (3 API + 1 Browser).
+  A full run uses only 6 GET /api/new-game requests total (5 API + 1 Browser).
 
 Usage:
   python3 test_production.py
@@ -172,11 +172,13 @@ def check_html_and_static_assets(base_url: str, timeout: float) -> None:
         f"Expected text/html on HEAD /, got {head_headers.get('content-type')!r}"
     )
 
-    # Core markup, coordinates, Hint Coach, LH/RH settings, Help, SudokuWiki button
+    # Core markup, coordinates, Hint Coach, 5 difficulties, LH/RH settings, Help, SudokuWiki button
     for marker in (
         'id="sudoku-board"',
         'id="next-hint-btn"',
         'id="hint-panel"',
+        'id="diabolical-difficulty-btn"',
+        'id="extreme-difficulty-btn"',
         'id="lh-mode-btn"',
         'id="rh-mode-btn"',
         'id="help-modal"',
@@ -323,6 +325,8 @@ def check_new_game_and_candidates(base_url: str, timeout: float) -> Dict[str, di
         "easy": (35, 60),
         "medium": (26, 48),
         "hard": (17, 38),
+        "diabolical": (17, 36),
+        "extreme": (17, 36),
     }
 
     for diff, (min_clues, max_clues) in clue_bounds.items():

@@ -303,11 +303,15 @@ async function runBrowserTests({ url, timeoutMs }) {
             const cells = document.querySelectorAll('#sudoku-board .cell').length;
             const rows = Array.from(document.querySelectorAll('.row-label')).map(el => el.textContent.trim()).join('');
             const cols = Array.from(document.querySelectorAll('.col-label')).map(el => el.textContent.trim()).join('');
-            return { cells, rows, cols };
+            const diffBtns = ['easy', 'medium', 'hard', 'diabolical', 'extreme'].map(
+                d => Boolean(document.getElementById(d + '-difficulty-btn'))
+            );
+            return { cells, rows, cols, allDiffBtns: diffBtns.every(Boolean) };
         })()`);
         assert(gridCheck.cells === 81, `Expected 81 cells, got ${gridCheck.cells}`);
         assert(gridCheck.rows === 'ABCDEFGHJ', `Expected row labels ABCDEFGHJ, got ${gridCheck.rows}`);
         assert(gridCheck.cols === '123456789', `Expected col labels 123456789, got ${gridCheck.cols}`);
+        assert(gridCheck.allDiffBtns, 'Difficulty modal missing one or more of Easy/Medium/Hard/Diabolical/Extreme buttons');
 
         // Start Easy game (only 1 /api/new-game call in browser suite)
         await evalJS(`document.getElementById('easy-difficulty-btn').click()`);

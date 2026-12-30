@@ -49,6 +49,8 @@ class Difficulty(str, Enum):
     easy = "easy"
     medium = "medium"
     hard = "hard"
+    diabolical = "diabolical"
+    extreme = "extreme"
 
 
 app = FastAPI(

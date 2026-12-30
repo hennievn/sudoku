@@ -2,15 +2,16 @@
 
 Provides:
 - `get_next_hint(board, original_board, pencil_marks, manual_removals)`:
-  Pre-flight conflict/mistake checks followed by 21 ordered human strategies
-  (Basic -> Tough -> Diabolical -> Extreme fallback), returning 3 progressive
-  Socratic hint stages without playing the move for the user.
-- `is_human_solvable(board)`:
-  Fast logical solver simulation used to verify that generated "hard" puzzles
-  can be solved cleanly by human strategies (Basic + Tough + XY-Chain).
+  Pre-flight conflict/mistake checks followed by 39 ordered human strategy
+  families (Basic -> Tough -> Diabolical -> Extreme -> Extreme fallback),
+  returning 3 progressive Socratic hint stages without playing the move.
+- `solve_with_max_tier(board, max_tier)` and `is_human_solvable(board, max_tier)`:
+  Tiered logical solver used to grade Easy/Medium/Hard/Diabolical/Extreme
+  puzzles without regressing generation speed.
 """
 
 from collections import deque
+from dataclasses import dataclass
 from functools import lru_cache
 from itertools import combinations
 from typing import Deque, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
@@ -21,6 +22,13 @@ Cell = Tuple[int, int]
 
 GRID_SIZE = 9
 ROW_LABELS = ("A", "B", "C", "D", "E", "F", "G", "H", "J")
+
+_TIER_ORDER = {
+    "Basic": 1,
+    "Tough": 2,
+    "Diabolical": 3,
+    "Extreme": 4,
+}
 
 WIKI_URLS = {
     "full_house": "https://www.sudokuwiki.org/Getting_Started",
@@ -33,14 +41,20 @@ WIKI_URLS = {
     "box_line_reduction": "https://www.sudokuwiki.org/Intersection_Removal",
     "hidden_pair": "https://www.sudokuwiki.org/Hidden_Candidates",
     "naked_triple": "https://www.sudokuwiki.org/Naked_Candidates",
+    "locked_triple": "https://www.sudokuwiki.org/Naked_Candidates",
     "hidden_triple": "https://www.sudokuwiki.org/Hidden_Candidates",
     "bug_plus_one": "https://www.sudokuwiki.org/BUG",
     "x_wing": "https://www.sudokuwiki.org/X_Wing_Strategy",
     "unique_rectangle_1": "https://www.sudokuwiki.org/Unique_Rectangles",
     "unique_rectangle_2": "https://www.sudokuwiki.org/Unique_Rectangles",
     "unique_rectangle_4": "https://www.sudokuwiki.org/Unique_Rectangles",
+    "avoidable_rectangle_1": "https://www.sudokuwiki.org/Avoidable_Rectangles",
+    "avoidable_rectangle_2": "https://www.sudokuwiki.org/Avoidable_Rectangles",
     "skyscraper": "https://www.sudokuwiki.org/Skyscraper",
     "two_string_kite": "https://www.sudokuwiki.org/2_String_Kite",
+    "turbot_fish": "https://www.sudokuwiki.org/X_Cycles",
+    "chute_remote_pairs": "https://www.sudokuwiki.org/Chute_Remote_Pairs",
+    "remote_pairs": "https://www.sudokuwiki.org/Remote_Pairs",
     "y_wing": "https://www.sudokuwiki.org/Y_Wing_Strategy",
     "xyz_wing": "https://www.sudokuwiki.org/XYZ_Wing",
     "w_wing": "https://www.sudokuwiki.org/W_Wing",
@@ -50,7 +64,26 @@ WIKI_URLS = {
     "naked_quad": "https://www.sudokuwiki.org/Naked_Candidates",
     "hidden_quad": "https://www.sudokuwiki.org/Hidden_Candidates",
     "swordfish": "https://www.sudokuwiki.org/Sword_Fish_Strategy",
+    "unique_rectangle_3": "https://www.sudokuwiki.org/Unique_Rectangles",
+    "unique_rectangle_5": "https://www.sudokuwiki.org/Unique_Rectangles",
+    "unique_rectangle_6": "https://www.sudokuwiki.org/Unique_Rectangles",
+    "hidden_unique_rectangle": "https://www.sudokuwiki.org/Hidden_Unique_Rectangles",
+    "jellyfish": "https://www.sudokuwiki.org/Jelly_Fish_Strategy",
+    "finned_x_wing": "https://www.sudokuwiki.org/Finned_X_Wing",
+    "sashimi_x_wing": "https://www.sudokuwiki.org/Finned_X_Wing",
+    "x_cycle_continuous": "https://www.sudokuwiki.org/X_Cycles",
+    "x_cycle_strong": "https://www.sudokuwiki.org/X_Cycles",
+    "x_cycle_weak": "https://www.sudokuwiki.org/X_Cycles",
     "xy_chain": "https://www.sudokuwiki.org/XY_Chains",
+    "medusa_3d": "https://www.sudokuwiki.org/3D_Medusa",
+    "wxyz_wing": "https://www.sudokuwiki.org/WXYZ_Wing",
+    "finned_swordfish": "https://www.sudokuwiki.org/Finned_Swordfish",
+    "sashimi_swordfish": "https://www.sudokuwiki.org/Finned_Swordfish",
+    "sue_de_coq": "https://www.sudokuwiki.org/Sue_de_Coq",
+    "als_xz": "https://www.sudokuwiki.org/Almost_Locked_Sets",
+    "als_xy_wing": "https://www.sudokuwiki.org/Almost_Locked_Sets",
+    "aic": "https://www.sudokuwiki.org/Alternating_Inference_Chains",
+    "grouped_aic": "https://www.sudokuwiki.org/Grouped_X_Cycles",
     "extreme_fallback": "https://www.sudokuwiki.org/sudoku.htm",
 }
 
@@ -619,20 +652,25 @@ def _find_naked_subset(board: Board, cands: CandsGrid, size: int) -> Optional[di
             combo_set = set(combo)
             elim_scope = set(cells) - combo_set
             extra_house_label = ""
-            # Locked Pair bonus: if 2 cells share both a Box and a Row/Col, eliminate in both houses
-            if size == 2:
-                (r1, c1), (r2, c2) = combo
-                if box_index(r1, c1) == box_index(r2, c2):
+            # Locked Pair / Locked Triple bonus: if cells share both a Box and a Row/Col, eliminate in both houses
+            if size in (2, 3):
+                boxes = {box_index(r, c) for r, c in combo}
+                if len(boxes) == 1:
+                    b_idx = next(iter(boxes))
+                    rows_in = {r for r, _ in combo}
+                    cols_in = {c for _, c in combo}
                     if unit_type == "box":
-                        if r1 == r2:
-                            elim_scope |= set(ROW_UNITS[r1]) - combo_set
-                            extra_house_label = f" and {row_name(r1)}"
-                        elif c1 == c2:
-                            elim_scope |= set(COL_UNITS[c1]) - combo_set
-                            extra_house_label = f" and {col_name(c1)}"
+                        if len(rows_in) == 1:
+                            r_only = next(iter(rows_in))
+                            elim_scope |= set(ROW_UNITS[r_only]) - combo_set
+                            extra_house_label = f" and {row_name(r_only)}"
+                        elif len(cols_in) == 1:
+                            c_only = next(iter(cols_in))
+                            elim_scope |= set(COL_UNITS[c_only]) - combo_set
+                            extra_house_label = f" and {col_name(c_only)}"
                     else:
-                        elim_scope |= set(BOX_UNITS[box_index(r1, c1)]) - combo_set
-                        extra_house_label = f" and {box_name(box_index(r1, c1))}"
+                        elim_scope |= set(BOX_UNITS[b_idx]) - combo_set
+                        extra_house_label = f" and {box_name(b_idx)}"
 
             elims: Dict[Cell, Set[int]] = {}
             for er, ec in sorted(elim_scope):
@@ -643,8 +681,8 @@ def _find_naked_subset(board: Board, cands: CandsGrid, size: int) -> Optional[di
 
             if elims:
                 is_locked = bool(extra_house_label)
-                use_id = "locked_pair" if is_locked else strat_id
-                use_name = "Locked Pair" if is_locked else strat_name
+                use_id = ("locked_pair" if size == 2 else "locked_triple") if is_locked else strat_id
+                use_name = ("Locked Pair" if size == 2 else "Locked Triple") if is_locked else strat_name
                 keep_map = {cell: sorted(cands[cell[0]][cell[1]]) for cell in combo}
                 house_phrase = f"{unit_label}{extra_house_label}"
                 return _make_result(
@@ -940,8 +978,12 @@ def _find_bug_plus_one(board: Board, cands: CandsGrid, has_unique_solution: bool
 
 
 def _find_fish(board: Board, cands: CandsGrid, size: int) -> Optional[dict]:
-    strat_id = "x_wing" if size == 2 else "swordfish"
-    strat_name = "X-Wing" if size == 2 else "Swordfish"
+    fish_meta = {
+        2: ("x_wing", "X-Wing", "Tough"),
+        3: ("swordfish", "Swordfish", "Tough"),
+        4: ("jellyfish", "Jellyfish", "Diabolical"),
+    }
+    strat_id, strat_name, tier = fish_meta[size]
 
     for digit in range(1, 10):
         # Row-based fish (Base Rows -> Cover Columns)
@@ -956,6 +998,12 @@ def _find_fish(board: Board, cands: CandsGrid, size: int) -> Optional[dict]:
                 for r in base_rows:
                     cover_cols |= row_cols[r]
                 if len(cover_cols) != size:
+                    continue
+                if size >= 3 and any(
+                    len(set().union(*(row_cols[r] for r in sub))) <= sub_k
+                    for sub_k in range(1, size)
+                    for sub in combinations(base_rows, sub_k)
+                ):
                     continue
                 base_row_set = set(base_rows)
                 elims: Dict[Cell, Set[int]] = {}
@@ -972,7 +1020,7 @@ def _find_fish(board: Board, cands: CandsGrid, size: int) -> Optional[dict]:
                         move_kind="elimination",
                         strategy_id=strat_id,
                         strategy_name=strat_name,
-                        tier="Tough",
+                        tier=tier,
                         needs_pencil_marks=True,
                         stages=[
                             {
@@ -1012,6 +1060,12 @@ def _find_fish(board: Board, cands: CandsGrid, size: int) -> Optional[dict]:
                     cover_rows |= col_rows[c]
                 if len(cover_rows) != size:
                     continue
+                if size >= 3 and any(
+                    len(set().union(*(col_rows[c] for c in sub))) <= sub_k
+                    for sub_k in range(1, size)
+                    for sub in combinations(base_cols, sub_k)
+                ):
+                    continue
                 base_col_set = set(base_cols)
                 elims = {}
                 for r in sorted(cover_rows):
@@ -1027,7 +1081,7 @@ def _find_fish(board: Board, cands: CandsGrid, size: int) -> Optional[dict]:
                         move_kind="elimination",
                         strategy_id=strat_id,
                         strategy_name=strat_name,
-                        tier="Tough",
+                        tier=tier,
                         needs_pencil_marks=True,
                         stages=[
                             {
@@ -1237,6 +1291,447 @@ def _find_unique_rectangle(board: Board, cands: CandsGrid, has_unique_solution: 
                                         ],
                                         eliminations=elims,
                                     )
+    return None
+
+
+def _find_avoidable_rectangle(
+    board: Board,
+    original_board: Board,
+    cands: CandsGrid,
+    has_unique_solution: bool,
+) -> Optional[dict]:
+    if not has_unique_solution:
+        return None
+    for r1, r2 in combinations(range(GRID_SIZE), 2):
+        for c1, c2 in combinations(range(GRID_SIZE), 2):
+            rect = [(r1, c1), (r1, c2), (r2, c1), (r2, c2)]
+            if len({box_index(r, c) for r, c in rect}) != 2:
+                continue
+            # All 4 corners must be non-given cells (starting clues break swap symmetry)
+            if any(original_board[r][c] != 0 for r, c in rect):
+                continue
+            solved = [cell for cell in rect if board[cell[0]][cell[1]] != 0]
+            empty = [cell for cell in rect if board[cell[0]][cell[1]] == 0]
+
+            # Avoidable Rectangle Type 1: 3 player-solved corners + 1 unsolved corner
+            if len(solved) == 3 and len(empty) == 1:
+                u = empty[0]
+                diag = (r1 if u[0] == r2 else r2, c1 if u[1] == c2 else c2)
+                adj = [cell for cell in solved if cell != diag]
+                a = board[adj[0][0]][adj[0][1]]
+                b = board[diag[0]][diag[1]]
+                if (
+                    board[adj[1][0]][adj[1][1]] == a
+                    and a != b
+                    and b in cands[u[0]][u[1]]
+                    and len(cands[u[0]][u[1]]) >= 2
+                ):
+                    elims = {u: {b}}
+                    return _make_result(
+                        move_kind="elimination",
+                        strategy_id="avoidable_rectangle_1",
+                        strategy_name="Avoidable Rectangle (Type 1)",
+                        tier="Tough",
+                        needs_pencil_marks=True,
+                        stages=[
+                            {
+                                "title": "Step 1 of 3 · Look for an Avoidable Rectangle",
+                                "text": f"Examine non-given rectangle {format_cells(rect)} spanning 2 boxes — three corners are already solved ({a} and {b}).",
+                                "highlights": _make_highlights(pattern_cells=solved, pivot_cells=[u]),
+                            },
+                            {
+                                "title": f"Step 2 of 3 · Avoid Completing Deadly {format_digits([a, b])}",
+                                "text": f"Because none of {format_cells(rect)} were starting clues, placing {b} in {cell_name(*u)} would let {a} and {b} swap freely across all four corners, creating two solutions.",
+                                "highlights": _make_highlights(pattern_cells=solved, pivot_cells=[u]),
+                            },
+                            {
+                                "title": "Step 3 of 3 · Candidate Elimination",
+                                "text": f"To preserve a unique solution, eliminate {format_elim_summary(elims)}.",
+                                "highlights": _make_highlights(
+                                    pattern_cells=solved,
+                                    target_cells=[u],
+                                    eliminate_candidates=elims,
+                                ),
+                            },
+                        ],
+                        eliminations=elims,
+                    )
+
+            # Avoidable Rectangle Type 2: 2 adjacent solved corners + 2 opposite bi-value corners sharing extra x
+            if len(solved) == 2 and len(empty) == 2:
+                s1, s2 = solved
+                if s1[0] != s2[0] and s1[1] != s2[1]:
+                    continue
+                a = board[s1[0]][s1[1]]
+                b = board[s2[0]][s2[1]]
+                if a == b:
+                    continue
+                u1 = next(cell for cell in empty if cell[0] == s1[0] or cell[1] == s1[1])
+                u2 = next(cell for cell in empty if cell != u1)
+                if len(cands[u1[0]][u1[1]]) != 2 or len(cands[u2[0]][u2[1]]) != 2:
+                    continue
+                if b not in cands[u1[0]][u1[1]] or a not in cands[u2[0]][u2[1]]:
+                    continue
+                extra1 = cands[u1[0]][u1[1]] - {b}
+                extra2 = cands[u2[0]][u2[1]] - {a}
+                if len(extra1) == 1 and extra1 == extra2:
+                    x = next(iter(extra1))
+                    if x in (a, b):
+                        continue
+                    common_peers = PEERS[u1] & PEERS[u2]
+                    elims = {
+                        cell: {x}
+                        for cell in sorted(common_peers)
+                        if cell not in rect and board[cell[0]][cell[1]] == 0 and x in cands[cell[0]][cell[1]]
+                    }
+                    if elims:
+                        keep_map = {u1: [x], u2: [x]}
+                        return _make_result(
+                            move_kind="elimination",
+                            strategy_id="avoidable_rectangle_2",
+                            strategy_name="Avoidable Rectangle (Type 2)",
+                            tier="Tough",
+                            needs_pencil_marks=True,
+                            stages=[
+                                {
+                                    "title": "Step 1 of 3 · Look for an Avoidable Rectangle (Type 2)",
+                                    "text": f"Examine non-given rectangle {format_cells(rect)} — solved cells {format_cells(solved)} pair with bi-value corners {format_cells([u1, u2])}.",
+                                    "highlights": _make_highlights(pattern_cells=solved, pivot_cells=[u1, u2]),
+                                },
+                                {
+                                    "title": f"Step 2 of 3 · Extra Candidate {x} Prevents Deadly Swap",
+                                    "text": f"If neither {cell_name(*u1)} nor {cell_name(*u2)} took {x}, they would become {b} and {a} and complete a swappable {format_digits([a, b])} rectangle. Thus at least one must be {x}.",
+                                    "highlights": _make_highlights(
+                                        pattern_cells=solved,
+                                        pivot_cells=[u1, u2],
+                                        keep_candidates=keep_map,
+                                    ),
+                                },
+                                {
+                                    "title": "Step 3 of 3 · Candidate Elimination",
+                                    "text": f"Because either {cell_name(*u1)} or {cell_name(*u2)} must be {x}, eliminate {format_elim_summary(elims)}.",
+                                    "highlights": _make_highlights(
+                                        pattern_cells=solved,
+                                        pivot_cells=[u1, u2],
+                                        target_cells=list(elims.keys()),
+                                        keep_candidates=keep_map,
+                                        eliminate_candidates=elims,
+                                    ),
+                                },
+                            ],
+                            eliminations=elims,
+                        )
+    return None
+
+
+def _find_turbot_fish(board: Board, cands: CandsGrid) -> Optional[dict]:
+    """Box strong link + perpendicular Row/Col strong link (Turbot Crane)."""
+    for digit in range(1, 10):
+        box_pairs = []
+        for b_idx, b_cells in enumerate(BOX_UNITS):
+            spots = [(r, c) for r, c in b_cells if board[r][c] == 0 and digit in cands[r][c]]
+            if len(spots) == 2 and spots[0][0] != spots[1][0] and spots[0][1] != spots[1][1]:
+                box_pairs.append((b_idx, spots[0], spots[1]))
+        if not box_pairs:
+            continue
+
+        row_pairs = []
+        for r in range(GRID_SIZE):
+            spots = [(r, c) for c in range(GRID_SIZE) if board[r][c] == 0 and digit in cands[r][c]]
+            if len(spots) == 2:
+                row_pairs.append((r, spots[0], spots[1]))
+
+        col_pairs = []
+        for c in range(GRID_SIZE):
+            spots = [(r, c) for r in range(GRID_SIZE) if board[r][c] == 0 and digit in cands[r][c]]
+            if len(spots) == 2:
+                col_pairs.append((c, spots[0], spots[1]))
+
+        for b_idx, bp1, bp2 in box_pairs:
+            for b_in, b_end in ((bp1, bp2), (bp2, bp1)):
+                # Box strong link + Row strong link connected via Column weak link
+                for r_idx, rp1, rp2 in row_pairs:
+                    for r_in, r_end in ((rp1, rp2), (rp2, rp1)):
+                        if b_in[1] != r_in[1] or box_index(*r_in) == b_idx:
+                            continue
+                        if len({b_in, b_end, r_in, r_end}) < 4:
+                            continue
+                        common_peers = PEERS[b_end] & PEERS[r_end]
+                        elims = {
+                            cell: {digit}
+                            for cell in sorted(common_peers)
+                            if cell not in (b_in, b_end, r_in, r_end)
+                            and board[cell[0]][cell[1]] == 0
+                            and digit in cands[cell[0]][cell[1]]
+                        }
+                        if elims:
+                            keep_map = {cell: [digit] for cell in (b_in, b_end, r_in, r_end)}
+                            return _make_result(
+                                move_kind="elimination",
+                                strategy_id="turbot_fish",
+                                strategy_name="Turbot Fish",
+                                tier="Tough",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for a Turbot Fish (Crane)",
+                                        "text": f"Combine the strong link in {box_name(b_idx)} with the strong link in {row_name(r_idx)}, joined along {col_name(b_in[1])}.",
+                                        "highlights": _make_highlights(pattern_cells=[b_in, r_in], pivot_cells=[b_end, r_end]),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Alternating Links on Digit {digit}",
+                                        "text": f"Because {cell_name(*b_in)} and {cell_name(*r_in)} share {col_name(b_in[1])}, they cannot both be {digit}. Thus at least one outer end ({cell_name(*b_end)} or {cell_name(*r_end)}) must hold {digit}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=[b_in, r_in],
+                                            pivot_cells=[b_end, r_end],
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                        "text": f"Any cell seeing both {cell_name(*b_end)} and {cell_name(*r_end)} cannot be {digit}: eliminate {format_elim_summary(elims)}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=[b_in, r_in],
+                                            pivot_cells=[b_end, r_end],
+                                            target_cells=list(elims.keys()),
+                                            keep_candidates=keep_map,
+                                            eliminate_candidates=elims,
+                                        ),
+                                    },
+                                ],
+                                eliminations=elims,
+                            )
+
+                # Box strong link + Column strong link connected via Row weak link
+                for c_idx, cp1, cp2 in col_pairs:
+                    for c_in, c_end in ((cp1, cp2), (cp2, cp1)):
+                        if b_in[0] != c_in[0] or box_index(*c_in) == b_idx:
+                            continue
+                        if len({b_in, b_end, c_in, c_end}) < 4:
+                            continue
+                        common_peers = PEERS[b_end] & PEERS[c_end]
+                        elims = {
+                            cell: {digit}
+                            for cell in sorted(common_peers)
+                            if cell not in (b_in, b_end, c_in, c_end)
+                            and board[cell[0]][cell[1]] == 0
+                            and digit in cands[cell[0]][cell[1]]
+                        }
+                        if elims:
+                            keep_map = {cell: [digit] for cell in (b_in, b_end, c_in, c_end)}
+                            return _make_result(
+                                move_kind="elimination",
+                                strategy_id="turbot_fish",
+                                strategy_name="Turbot Fish",
+                                tier="Tough",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for a Turbot Fish (Crane)",
+                                        "text": f"Combine the strong link in {box_name(b_idx)} with the strong link in {col_name(c_idx)}, joined along {row_name(b_in[0])}.",
+                                        "highlights": _make_highlights(pattern_cells=[b_in, c_in], pivot_cells=[b_end, c_end]),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Alternating Links on Digit {digit}",
+                                        "text": f"Because {cell_name(*b_in)} and {cell_name(*c_in)} share {row_name(b_in[0])}, they cannot both be {digit}. Thus at least one outer end ({cell_name(*b_end)} or {cell_name(*c_end)}) must hold {digit}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=[b_in, c_in],
+                                            pivot_cells=[b_end, c_end],
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                        "text": f"Any cell seeing both {cell_name(*b_end)} and {cell_name(*c_end)} cannot be {digit}: eliminate {format_elim_summary(elims)}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=[b_in, c_in],
+                                            pivot_cells=[b_end, c_end],
+                                            target_cells=list(elims.keys()),
+                                            keep_candidates=keep_map,
+                                            eliminate_candidates=elims,
+                                        ),
+                                    },
+                                ],
+                                eliminations=elims,
+                            )
+    return None
+
+
+def _find_chute_remote_pairs(board: Board, cands: CandsGrid) -> Optional[dict]:
+    bivalue = [(r, c) for r in range(GRID_SIZE) for c in range(GRID_SIZE) if board[r][c] == 0 and len(cands[r][c]) == 2]
+    for u1, u2 in combinations(bivalue, 2):
+        if u2 in PEERS[u1] or cands[u1[0]][u1[1]] != cands[u2[0]][u2[1]]:
+            continue
+        a, b = sorted(cands[u1[0]][u1[1]])
+        b1, b2 = box_index(*u1), box_index(*u2)
+        if u1[0] // 3 == u2[0] // 3:
+            band = u1[0] // 3
+            r3 = next(iter({3 * band, 3 * band + 1, 3 * band + 2} - {u1[0], u2[0]}))
+            b3 = next(iter({3 * band, 3 * band + 1, 3 * band + 2} - {b1, b2}))
+            seg = [(r, c) for r, c in BOX_UNITS[b3] if r == r3]
+            chute_desc = f"horizontal chute ({box_name(b1)}, {box_name(b2)}, {box_name(b3)})"
+        elif u1[1] // 3 == u2[1] // 3:
+            stack = u1[1] // 3
+            c3 = next(iter({3 * stack, 3 * stack + 1, 3 * stack + 2} - {u1[1], u2[1]}))
+            b3 = next(iter({stack, stack + 3, stack + 6} - {b1, b2}))
+            seg = [(r, c) for r, c in BOX_UNITS[b3] if c == c3]
+            chute_desc = f"vertical chute ({box_name(b1)}, {box_name(b2)}, {box_name(b3)})"
+        else:
+            continue
+
+        present_a = any(board[sr][sc] == a or (board[sr][sc] == 0 and a in cands[sr][sc]) for sr, sc in seg)
+        present_b = any(board[sr][sc] == b or (board[sr][sc] == 0 and b in cands[sr][sc]) for sr, sc in seg)
+        box3_rest = [cell for cell in BOX_UNITS[b3] if cell not in seg]
+        in_box3_a = any(board[br][bc] == 0 and a in cands[br][bc] for br, bc in box3_rest)
+        in_box3_b = any(board[br][bc] == 0 and b in cands[br][bc] for br, bc in box3_rest)
+
+        elim_digits: Set[int] = set()
+        absent_digits: Set[int] = set()
+        if not present_a and in_box3_a:
+            elim_digits.add(b)
+            absent_digits.add(a)
+        if not present_b and in_box3_b:
+            elim_digits.add(a)
+            absent_digits.add(b)
+        if not elim_digits:
+            continue
+
+        common_peers = PEERS[u1] & PEERS[u2]
+        elims: Dict[Cell, Set[int]] = {}
+        for cell in sorted(common_peers):
+            if cell not in (u1, u2) and board[cell[0]][cell[1]] == 0:
+                rem = cands[cell[0]][cell[1]] & elim_digits
+                if rem:
+                    elims[cell] = rem
+        if elims:
+            box3_pattern = [
+                cell for cell in box3_rest
+                if board[cell[0]][cell[1]] == 0 and bool(cands[cell[0]][cell[1]] & absent_digits)
+            ]
+            keep_map: Dict[Cell, Sequence[int]] = {u1: [a, b], u2: [a, b]}
+            for cell in box3_pattern:
+                keep_map[cell] = sorted(cands[cell[0]][cell[1]] & absent_digits)
+            return _make_result(
+                move_kind="elimination",
+                strategy_id="chute_remote_pairs",
+                strategy_name="Chute Remote Pairs",
+                tier="Tough",
+                needs_pencil_marks=True,
+                stages=[
+                    {
+                        "title": "Step 1 of 3 · Look for Chute Remote Pairs",
+                        "text": f"Spot the identical remote pair {format_digits([a, b])} at {cell_name(*u1)} and {cell_name(*u2)} inside the same {chute_desc}.",
+                        "highlights": _make_highlights(pivot_cells=[u1, u2], secondary_cells=seg),
+                    },
+                    {
+                        "title": f"Step 2 of 3 · Third Box ({box_name(b3)}) Forces the Pair",
+                        "text": f"In the unused segment {format_cells(seg)} of {box_name(b3)}, {format_digits(absent_digits)} cannot appear — so {box_name(b3)} forces {format_digits(absent_digits)} onto one of the pair's lines, guaranteeing at least one of {cell_name(*u1)} or {cell_name(*u2)} holds {format_digits(elim_digits)}.",
+                        "highlights": _make_highlights(
+                            pivot_cells=[u1, u2],
+                            pattern_cells=box3_pattern,
+                            secondary_cells=seg,
+                            keep_candidates=keep_map,
+                        ),
+                    },
+                    {
+                        "title": "Step 3 of 3 · Candidate Elimination",
+                        "text": f"Any cell seeing both {cell_name(*u1)} and {cell_name(*u2)} cannot hold {format_digits(elim_digits)}: eliminate {format_elim_summary(elims)}.",
+                        "highlights": _make_highlights(
+                            pivot_cells=[u1, u2],
+                            pattern_cells=box3_pattern,
+                            secondary_cells=seg,
+                            target_cells=list(elims.keys()),
+                            keep_candidates=keep_map,
+                            eliminate_candidates=elims,
+                        ),
+                    },
+                ],
+                eliminations=elims,
+            )
+    return None
+
+
+def _find_remote_pairs(board: Board, cands: CandsGrid, max_len: int = 8) -> Optional[dict]:
+    by_pair: Dict[Tuple[int, int], List[Cell]] = {}
+    for r in range(GRID_SIZE):
+        for c in range(GRID_SIZE):
+            if board[r][c] == 0 and len(cands[r][c]) == 2:
+                pair_key = tuple(sorted(cands[r][c]))
+                by_pair.setdefault((pair_key[0], pair_key[1]), []).append((r, c))
+
+    for (a, b), cells in sorted(by_pair.items()):
+        if len(cells) < 4:
+            continue
+        cell_set = set(cells)
+        adj = {cell: sorted(PEERS[cell] & cell_set) for cell in cells}
+        frontier: List[Tuple[Cell, ...]] = [(cell,) for cell in cells]
+        visited_prefix: Dict[Tuple[Cell, Cell, int], int] = {}
+
+        for depth in range(2, max_len + 1):
+            next_frontier: List[Tuple[Cell, ...]] = []
+            for path in frontier:
+                start, last = path[0], path[-1]
+                for nxt in adj[last]:
+                    if nxt in path:
+                        continue
+                    new_path = path + (nxt,)
+                    if depth >= 4 and depth % 2 == 0 and nxt not in PEERS[start]:
+                        common_peers = PEERS[start] & PEERS[nxt]
+                        elims: Dict[Cell, Set[int]] = {}
+                        for t in sorted(common_peers):
+                            if t not in new_path and board[t[0]][t[1]] == 0:
+                                rem = cands[t[0]][t[1]] & {a, b}
+                                if rem:
+                                    elims[t] = rem
+                        if elims:
+                            even_cells = list(new_path[0::2])
+                            odd_cells = list(new_path[1::2])
+                            keep_map = {cell: [a, b] for cell in new_path}
+                            chain_str = " — ".join(cell_name(*c) for c in new_path)
+                            return _make_result(
+                                move_kind="elimination",
+                                strategy_id="remote_pairs",
+                                strategy_name="Remote Pairs",
+                                tier="Tough",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for Remote Pairs",
+                                        "text": f"Trace the {len(new_path)}-cell chain of identical {format_digits([a, b])} pairs from {cell_name(*start)} to {cell_name(*nxt)}.",
+                                        "highlights": _make_highlights(pattern_cells=even_cells, pivot_cells=odd_cells),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Alternating Polarity on {format_digits([a, b])}",
+                                        "text": f"Along {chain_str}, values alternate between {a} and {b}. Because the chain has an even number of cells ({len(new_path)}), endpoints {cell_name(*start)} and {cell_name(*nxt)} must hold opposite digits — one is {a} and the other is {b}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=even_cells,
+                                            pivot_cells=odd_cells,
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                        "text": f"Any cell seeing both {cell_name(*start)} and {cell_name(*nxt)} sees both {a} and {b}: eliminate {format_elim_summary(elims)}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=even_cells,
+                                            pivot_cells=odd_cells,
+                                            target_cells=list(elims.keys()),
+                                            keep_candidates=keep_map,
+                                            eliminate_candidates=elims,
+                                        ),
+                                    },
+                                ],
+                                eliminations=elims,
+                            )
+                    if depth < max_len:
+                        vkey = (start, nxt, depth % 2)
+                        cnt = visited_prefix.get(vkey, 0)
+                        if cnt < 2:
+                            visited_prefix[vkey] = cnt + 1
+                            next_frontier.append(new_path)
+            if not next_frontier:
+                break
+            frontier = next_frontier
     return None
 
 
@@ -1885,8 +2380,1728 @@ def _find_simple_colouring(board: Board, cands: CandsGrid) -> Optional[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Tier 3 — Diabolical Strategy (XY-Chain) & Extreme Fallback
+# Tier 3 — Diabolical Strategies (UR 3/5/6, Hidden UR, Jellyfish, Finned X-Wing,
+# X-Cycles, XY-Chain, 3D Medusa, WXYZ-Wing)
 # ---------------------------------------------------------------------------
+
+def _find_unique_rectangle_diabolical(
+    board: Board,
+    cands: CandsGrid,
+    has_unique_solution: bool,
+) -> Optional[dict]:
+    if not has_unique_solution:
+        return None
+    for r1, r2 in combinations(range(GRID_SIZE), 2):
+        for c1, c2 in combinations(range(GRID_SIZE), 2):
+            rect = [(r1, c1), (r1, c2), (r2, c1), (r2, c2)]
+            if any(board[r][c] != 0 for r, c in rect):
+                continue
+            if len({box_index(r, c) for r, c in rect}) != 2:
+                continue
+            candidate_pairs = sorted({
+                tuple(sorted(cands[r][c]))
+                for r, c in rect
+                if len(cands[r][c]) == 2
+            })
+            if not candidate_pairs:
+                continue
+            rect_set = set(rect)
+
+            for a, b in candidate_pairs:
+                pair = {a, b}
+                floor = [cell for cell in rect if cands[cell[0]][cell[1]] == pair]
+                roof = [cell for cell in rect if cands[cell[0]][cell[1]] != pair]
+                if not floor or not roof:
+                    continue
+
+                # UR Type 3: 2 floor == {a, b}, 2 roof sharing a house form a virtual Naked Subset with peers
+                if len(floor) == 2 and len(roof) == 2:
+                    r_a, r_b = roof
+                    if (cands[r_a[0]][r_a[1]] & pair) and (cands[r_b[0]][r_b[1]] & pair):
+                        extra = (cands[r_a[0]][r_a[1]] | cands[r_b[0]][r_b[1]]) - pair
+                        if 2 <= len(extra) <= 4:
+                            shared_houses = []
+                            if r_a[0] == r_b[0]:
+                                shared_houses.append((row_name(r_a[0]), ROW_UNITS[r_a[0]]))
+                            if r_a[1] == r_b[1]:
+                                shared_houses.append((col_name(r_a[1]), COL_UNITS[r_a[1]]))
+                            if box_index(*r_a) == box_index(*r_b):
+                                shared_houses.append((box_name(box_index(*r_a)), BOX_UNITS[box_index(*r_a)]))
+
+                            for h_label, h_cells in shared_houses:
+                                for k in range(len(extra), 5):
+                                    eligible_partners = [
+                                        cell for cell in h_cells
+                                        if cell not in rect_set
+                                        and board[cell[0]][cell[1]] == 0
+                                        and 2 <= len(cands[cell[0]][cell[1]]) <= k
+                                        and cands[cell[0]][cell[1]].isdisjoint(pair)
+                                    ]
+                                    if len(eligible_partners) < k - 1:
+                                        continue
+                                    for partners in combinations(eligible_partners, k - 1):
+                                        union_d = set(extra)
+                                        for pr, pc in partners:
+                                            union_d |= cands[pr][pc]
+                                        if len(union_d) != k:
+                                            continue
+                                        locked_set = set(roof) | set(partners)
+                                        elims: Dict[Cell, Set[int]] = {}
+                                        for er, ec in h_cells:
+                                            if (er, ec) not in locked_set and board[er][ec] == 0:
+                                                rem = cands[er][ec] & union_d
+                                                if rem:
+                                                    elims[(er, ec)] = rem
+                                        if elims:
+                                            keep_map: Dict[Cell, Sequence[int]] = {cell: [a, b] for cell in floor}
+                                            for rc in roof:
+                                                ext_rc = sorted(cands[rc[0]][rc[1]] & union_d)
+                                                if ext_rc:
+                                                    keep_map[rc] = ext_rc
+                                            for p_cell in partners:
+                                                keep_map[p_cell] = sorted(cands[p_cell[0]][p_cell[1]])
+                                            return _make_result(
+                                                move_kind="elimination",
+                                                strategy_id="unique_rectangle_3",
+                                                strategy_name="Unique Rectangle (Type 3)",
+                                                tier="Diabolical",
+                                                needs_pencil_marks=True,
+                                                stages=[
+                                                    {
+                                                        "title": "Step 1 of 3 · Look for a Unique Rectangle (Type 3)",
+                                                        "text": f"Examine rectangle {format_cells(rect)} together with partner cell(s) {format_cells(partners)} in {h_label}.",
+                                                        "highlights": _make_highlights(
+                                                            pattern_cells=floor,
+                                                            pivot_cells=roof,
+                                                            secondary_cells=partners,
+                                                        ),
+                                                    },
+                                                    {
+                                                        "title": f"Step 2 of 3 · Virtual Subset {format_digits(union_d)} in {h_label}",
+                                                        "text": f"To avoid a deadly {format_digits(pair)} rectangle, roof {format_cells(roof)} must hold at least one digit of {format_digits(extra)}. Combined with {format_cells(partners)}, they lock {format_digits(union_d)} inside {h_label}.",
+                                                        "highlights": _make_highlights(
+                                                            pattern_cells=floor + list(partners),
+                                                            pivot_cells=roof,
+                                                            keep_candidates=keep_map,
+                                                        ),
+                                                    },
+                                                    {
+                                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                                        "text": f"Because {format_digits(union_d)} are locked across {format_cells(roof + list(partners))} in {h_label}, eliminate {format_elim_summary(elims)}.",
+                                                        "highlights": _make_highlights(
+                                                            pattern_cells=floor + list(partners),
+                                                            pivot_cells=roof,
+                                                            target_cells=list(elims.keys()),
+                                                            keep_candidates=keep_map,
+                                                            eliminate_candidates=elims,
+                                                        ),
+                                                    },
+                                                ],
+                                                eliminations=elims,
+                                            )
+
+                # UR Type 5: 1 or 2 floor == {a, b}, 2 diagonal or 3 roof cells each hold {a, b} + same single x
+                if 1 <= len(floor) <= 2 and 2 <= len(roof) <= 3:
+                    extras_list = [cands[rc[0]][rc[1]] - pair for rc in roof]
+                    if (
+                        all(bool(cands[rc[0]][rc[1]] & pair) for rc in roof)
+                        and all(len(ex) == 1 for ex in extras_list)
+                        and len({next(iter(ex)) for ex in extras_list}) == 1
+                    ):
+                        x = next(iter(extras_list[0]))
+                        common_peers = frozenset.intersection(*(PEERS[rc] for rc in roof))
+                        elims = {
+                            cell: {x}
+                            for cell in sorted(common_peers)
+                            if cell not in rect_set and board[cell[0]][cell[1]] == 0 and x in cands[cell[0]][cell[1]]
+                        }
+                        if elims:
+                            keep_map = {cell: [a, b] for cell in floor}
+                            for rc in roof:
+                                keep_map[rc] = [x]
+                            return _make_result(
+                                move_kind="elimination",
+                                strategy_id="unique_rectangle_5",
+                                strategy_name="Unique Rectangle (Type 5)",
+                                tier="Diabolical",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for a Unique Rectangle (Type 5)",
+                                        "text": f"Examine rectangle {format_cells(rect)} — roof cells {format_cells(roof)} all share the same single extra candidate.",
+                                        "highlights": _make_highlights(pattern_cells=floor, pivot_cells=roof),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Extra Candidate {x} Must Appear in Roof",
+                                        "text": f"Floor {format_cells(floor)} holds {format_digits(pair)}, while every roof cell ({format_cells(roof)}) adds only candidate {x}. At least one roof cell must take {x} to avoid a deadly swap.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=floor,
+                                            pivot_cells=roof,
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                        "text": f"Any cell seeing all of {format_cells(roof)} cannot be {x}: eliminate {format_elim_summary(elims)}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=floor,
+                                            pivot_cells=roof,
+                                            target_cells=list(elims.keys()),
+                                            keep_candidates=keep_map,
+                                            eliminate_candidates=elims,
+                                        ),
+                                    },
+                                ],
+                                eliminations=elims,
+                            )
+
+                # UR Type 6: 2 diagonal floor == {a, b}, 2 diagonal roof contain {a, b}, strong links in both rows & cols
+                if len(floor) == 2 and len(roof) == 2 and floor[0][0] != floor[1][0] and floor[0][1] != floor[1][1]:
+                    r_a, r_b = roof
+                    if pair.issubset(cands[r_a[0]][r_a[1]]) and pair.issubset(cands[r_b[0]][r_b[1]]):
+                        for locked_d, elim_d in ((a, b), (b, a)):
+                            lines_clean = True
+                            for line in (ROW_UNITS[r1], ROW_UNITS[r2], COL_UNITS[c1], COL_UNITS[c2]):
+                                if any(
+                                    cell not in rect_set and board[cell[0]][cell[1]] == 0 and locked_d in cands[cell[0]][cell[1]]
+                                    for cell in line
+                                ):
+                                    lines_clean = False
+                                    break
+                            if lines_clean:
+                                elims = {r_a: {locked_d}, r_b: {locked_d}}
+                                keep_map = {cell: [a, b] for cell in floor}
+                                return _make_result(
+                                    move_kind="elimination",
+                                    strategy_id="unique_rectangle_6",
+                                    strategy_name="Unique Rectangle (Type 6)",
+                                    tier="Diabolical",
+                                    needs_pencil_marks=True,
+                                    stages=[
+                                        {
+                                            "title": "Step 1 of 3 · Look for a Unique Rectangle (Type 6)",
+                                            "text": f"Examine diagonal rectangle {format_cells(rect)} across {row_name(r1)}, {row_name(r2)}, {col_name(c1)}, and {col_name(c2)}.",
+                                            "highlights": _make_highlights(pattern_cells=floor, pivot_cells=roof),
+                                        },
+                                        {
+                                            "title": f"Step 2 of 3 · X-Wing Strong Links on {locked_d}",
+                                            "text": f"Candidate {locked_d} appears nowhere outside {format_cells(rect)} in those two rows and two columns. Placing {locked_d} in {cell_name(*r_a)} or {cell_name(*r_b)} would force both roof cells to {locked_d} and both floor cells ({format_cells(floor)}) to {elim_d} — a deadly rectangle.",
+                                            "highlights": _make_highlights(
+                                                pattern_cells=floor,
+                                                pivot_cells=roof,
+                                                keep_candidates=keep_map,
+                                            ),
+                                        },
+                                        {
+                                            "title": "Step 3 of 3 · Candidate Elimination",
+                                            "text": f"To prevent the deadly swap, eliminate {format_elim_summary(elims)}.",
+                                            "highlights": _make_highlights(
+                                                pattern_cells=floor,
+                                                target_cells=roof,
+                                                keep_candidates=keep_map,
+                                                eliminate_candidates=elims,
+                                            ),
+                                        },
+                                    ],
+                                    eliminations=elims,
+                                )
+
+                # Hidden Unique Rectangles (Types 1 & 2): all 4 corners contain {a, b}
+                if all(pair.issubset(cands[r][c]) for r, c in rect):
+                    # HUR Type 1: 1+ bi-value corner f, opposite corner d_cell has strong links on strong_d in row & col
+                    for f_cell in floor:
+                        d_cell = (r1 if f_cell[0] == r2 else r2, c1 if f_cell[1] == c2 else c2)
+                        if d_cell in floor:
+                            continue
+                        dr, dc = d_cell
+                        for strong_d, elim_d in ((a, b), (b, a)):
+                            row_only_rect = all(
+                                cell in rect_set
+                                for cell in ROW_UNITS[dr]
+                                if board[cell[0]][cell[1]] == 0 and strong_d in cands[cell[0]][cell[1]]
+                            )
+                            col_only_rect = all(
+                                cell in rect_set
+                                for cell in COL_UNITS[dc]
+                                if board[cell[0]][cell[1]] == 0 and strong_d in cands[cell[0]][cell[1]]
+                            )
+                            if row_only_rect and col_only_rect:
+                                elims = {d_cell: {elim_d}}
+                                other_corners = [cell for cell in rect if cell not in (f_cell, d_cell)]
+                                keep_map = {f_cell: [a, b], other_corners[0]: [strong_d], other_corners[1]: [strong_d]}
+                                return _make_result(
+                                    move_kind="elimination",
+                                    strategy_id="hidden_unique_rectangle",
+                                    strategy_name="Hidden Unique Rectangle",
+                                    tier="Diabolical",
+                                    needs_pencil_marks=True,
+                                    stages=[
+                                        {
+                                            "title": "Step 1 of 3 · Look for a Hidden Unique Rectangle",
+                                            "text": f"Examine rectangle {format_cells(rect)} anchored by bi-value corner {cell_name(*f_cell)} ({format_digits(pair)}).",
+                                            "highlights": _make_highlights(pattern_cells=[f_cell] + other_corners, pivot_cells=[d_cell]),
+                                        },
+                                        {
+                                            "title": f"Step 2 of 3 · Strong Links on {strong_d} Lock {cell_name(*d_cell)}",
+                                            "text": f"In both {row_name(dr)} and {col_name(dc)}, candidate {strong_d} only appears inside {format_cells(rect)}. If {cell_name(*d_cell)} were {elim_d}, those strong links would force {format_cells(other_corners)} to {strong_d} and {cell_name(*f_cell)} to {elim_d}, creating a deadly rectangle.",
+                                            "highlights": _make_highlights(
+                                                pattern_cells=[f_cell] + other_corners,
+                                                pivot_cells=[d_cell],
+                                                keep_candidates=keep_map,
+                                            ),
+                                        },
+                                        {
+                                            "title": "Step 3 of 3 · Candidate Elimination",
+                                            "text": f"To avoid the hidden deadly rectangle, eliminate {format_elim_summary(elims)}.",
+                                            "highlights": _make_highlights(
+                                                pattern_cells=[f_cell] + other_corners,
+                                                target_cells=[d_cell],
+                                                keep_candidates=keep_map,
+                                                eliminate_candidates=elims,
+                                            ),
+                                        },
+                                    ],
+                                    eliminations=elims,
+                                )
+
+                    # HUR Type 2: 2 adjacent floor corners + strong link between one floor & roof corner
+                    if len(floor) == 2 and (floor[0][0] == floor[1][0] or floor[0][1] == floor[1][1]):
+                        f1, f2 = floor
+                        same_row = f1[0] == f2[0]
+                        for fl_a, fl_b in ((f1, f2), (f2, f1)):
+                            rf_a = next(c for c in roof if (c[1] == fl_a[1] if same_row else c[0] == fl_a[0]))
+                            rf_b = next(c for c in roof if c != rf_a)
+                            line_cells = COL_UNITS[fl_a[1]] if same_row else ROW_UNITS[fl_a[0]]
+                            line_label = col_name(fl_a[1]) if same_row else row_name(fl_a[0])
+                            for strong_d, elim_d in ((a, b), (b, a)):
+                                spots = [
+                                    cell for cell in line_cells
+                                    if board[cell[0]][cell[1]] == 0 and strong_d in cands[cell[0]][cell[1]]
+                                ]
+                                if set(spots) == {fl_a, rf_a}:
+                                    elims = {rf_b: {elim_d}}
+                                    keep_map = {fl_a: [a, b], fl_b: [a, b], rf_a: [strong_d]}
+                                    return _make_result(
+                                        move_kind="elimination",
+                                        strategy_id="hidden_unique_rectangle",
+                                        strategy_name="Hidden Unique Rectangle",
+                                        tier="Diabolical",
+                                        needs_pencil_marks=True,
+                                        stages=[
+                                            {
+                                                "title": "Step 1 of 3 · Look for a Hidden Unique Rectangle",
+                                                "text": f"Examine rectangle {format_cells(rect)} with floor {format_cells(floor)} and the strong link in {line_label}.",
+                                                "highlights": _make_highlights(pattern_cells=floor + [rf_a], pivot_cells=[rf_b]),
+                                            },
+                                            {
+                                                "title": f"Step 2 of 3 · Strong Link on {strong_d} in {line_label}",
+                                                "text": f"In {line_label}, digit {strong_d} can only go in {cell_name(*fl_a)} or {cell_name(*rf_a)}. If {cell_name(*rf_b)} were {elim_d}, floor {cell_name(*fl_b)} would become {strong_d}, {cell_name(*fl_a)} would become {elim_d}, and {cell_name(*rf_a)} would become {strong_d} — completing a deadly rectangle.",
+                                                "highlights": _make_highlights(
+                                                    pattern_cells=floor + [rf_a],
+                                                    pivot_cells=[rf_b],
+                                                    keep_candidates=keep_map,
+                                                ),
+                                            },
+                                            {
+                                                "title": "Step 3 of 3 · Candidate Elimination",
+                                                "text": f"To preserve a unique solution, eliminate {format_elim_summary(elims)}.",
+                                                "highlights": _make_highlights(
+                                                    pattern_cells=floor + [rf_a],
+                                                    target_cells=[rf_b],
+                                                    keep_candidates=keep_map,
+                                                    eliminate_candidates=elims,
+                                                ),
+                                            },
+                                        ],
+                                        eliminations=elims,
+                                    )
+    return None
+
+
+def _find_finned_fish(board: Board, cands: CandsGrid, size: int) -> Optional[dict]:
+    """Detects Finned and Sashimi X-Wing (size=2, Diabolical) and Swordfish (size=3, Extreme)."""
+    tier = "Diabolical" if size == 2 else "Extreme"
+    base_label = "X-Wing" if size == 2 else "Swordfish"
+    id_suffix = "x_wing" if size == 2 else "swordfish"
+
+    for digit in range(1, 10):
+        # Row-based Finned/Sashimi Fish
+        all_rows: Dict[int, Set[int]] = {}
+        clean_rows: Dict[int, Set[int]] = {}
+        for r in range(GRID_SIZE):
+            cols = {c for c in range(GRID_SIZE) if board[r][c] == 0 and digit in cands[r][c]}
+            if len(cols) >= 2:
+                all_rows[r] = cols
+                if len(cols) <= size:
+                    clean_rows[r] = cols
+
+        if len(clean_rows) >= size - 1 and len(all_rows) >= size:
+            for clean_base in combinations(sorted(clean_rows), size - 1):
+                cover_cols: Set[int] = set().union(*(clean_rows[r] for r in clean_base))
+                if len(cover_cols) != size:
+                    continue
+                for r_fin in sorted(all_rows):
+                    if r_fin in clean_base:
+                        continue
+                    in_cover = all_rows[r_fin] & cover_cols
+                    fins = all_rows[r_fin] - cover_cols
+                    if not in_cover or not (1 <= len(fins) <= 2):
+                        continue
+                    fin_cells = [(r_fin, cf) for cf in sorted(fins)]
+                    fin_boxes = {box_index(r, c) for r, c in fin_cells}
+                    if len(fin_boxes) != 1:
+                        continue
+                    b_fin = next(iter(fin_boxes))
+                    fin_cover_cols = [c for c in sorted(cover_cols) if box_index(r_fin, c) == b_fin]
+                    if not fin_cover_cols:
+                        continue
+                    base_rows = tuple(sorted(clean_base + (r_fin,)))
+                    base_row_set = set(base_rows)
+                    elims: Dict[Cell, Set[int]] = {}
+                    for tr, tc in BOX_UNITS[b_fin]:
+                        if (
+                            tr not in base_row_set
+                            and tc in cover_cols
+                            and board[tr][tc] == 0
+                            and digit in cands[tr][tc]
+                        ):
+                            elims[(tr, tc)] = {digit}
+                    if elims:
+                        is_sashimi = not any(c in all_rows[r_fin] for c in fin_cover_cols)
+                        strat_id = f"{'sashimi' if is_sashimi else 'finned'}_{id_suffix}"
+                        strat_name = f"{'Sashimi' if is_sashimi else 'Finned'} {base_label}"
+                        fish_cells = [(r, c) for r in base_rows for c in sorted(all_rows[r] & cover_cols)]
+                        keep_map = {cell: [digit] for cell in fish_cells + fin_cells}
+                        r_desc = format_list([row_name(r) for r in base_rows])
+                        c_desc = format_list([col_name(c) for c in sorted(cover_cols)])
+                        return _make_result(
+                            move_kind="elimination",
+                            strategy_id=strat_id,
+                            strategy_name=strat_name,
+                            tier=tier,
+                            needs_pencil_marks=True,
+                            stages=[
+                                {
+                                    "title": f"Step 1 of 3 · Look for a {strat_name}",
+                                    "text": f"Check {r_desc} aligned across {c_desc}, with extra fin candidate(s) at {format_cells(fin_cells)} inside {box_name(b_fin)}.",
+                                    "highlights": _make_highlights(pattern_cells=fish_cells, pivot_cells=fin_cells),
+                                },
+                                {
+                                    "title": f"Step 2 of 3 · Either the Fin or the {base_label} Holds",
+                                    "text": f"On digit {digit}, either fin {format_cells(fin_cells)} is true, or {r_desc} form a locked {base_label} in {c_desc}. Any cell in {box_name(b_fin)} on {c_desc} outside those rows is blocked in both cases.",
+                                    "highlights": _make_highlights(
+                                        pattern_cells=fish_cells,
+                                        pivot_cells=fin_cells,
+                                        keep_candidates=keep_map,
+                                    ),
+                                },
+                                {
+                                    "title": "Step 3 of 3 · Candidate Elimination",
+                                    "text": f"Because both cases rule out digit {digit} inside {box_name(b_fin)} along {c_desc}, eliminate {format_elim_summary(elims)}.",
+                                    "highlights": _make_highlights(
+                                        pattern_cells=fish_cells,
+                                        pivot_cells=fin_cells,
+                                        target_cells=list(elims.keys()),
+                                        keep_candidates=keep_map,
+                                        eliminate_candidates=elims,
+                                    ),
+                                },
+                            ],
+                            eliminations=elims,
+                        )
+
+        # Column-based Finned/Sashimi Fish
+        all_cols: Dict[int, Set[int]] = {}
+        clean_cols: Dict[int, Set[int]] = {}
+        for c in range(GRID_SIZE):
+            rows = {r for r in range(GRID_SIZE) if board[r][c] == 0 and digit in cands[r][c]}
+            if len(rows) >= 2:
+                all_cols[c] = rows
+                if len(rows) <= size:
+                    clean_cols[c] = rows
+
+        if len(clean_cols) >= size - 1 and len(all_cols) >= size:
+            for clean_base in combinations(sorted(clean_cols), size - 1):
+                cover_rows: Set[int] = set().union(*(clean_cols[c] for c in clean_base))
+                if len(cover_rows) != size:
+                    continue
+                for c_fin in sorted(all_cols):
+                    if c_fin in clean_base:
+                        continue
+                    in_cover = all_cols[c_fin] & cover_rows
+                    fins = all_cols[c_fin] - cover_rows
+                    if not in_cover or not (1 <= len(fins) <= 2):
+                        continue
+                    fin_cells = [(rf, c_fin) for rf in sorted(fins)]
+                    fin_boxes = {box_index(r, c) for r, c in fin_cells}
+                    if len(fin_boxes) != 1:
+                        continue
+                    b_fin = next(iter(fin_boxes))
+                    fin_cover_rows = [r for r in sorted(cover_rows) if box_index(r, c_fin) == b_fin]
+                    if not fin_cover_rows:
+                        continue
+                    base_cols = tuple(sorted(clean_base + (c_fin,)))
+                    base_col_set = set(base_cols)
+                    elims = {}
+                    for tr, tc in BOX_UNITS[b_fin]:
+                        if (
+                            tc not in base_col_set
+                            and tr in cover_rows
+                            and board[tr][tc] == 0
+                            and digit in cands[tr][tc]
+                        ):
+                            elims[(tr, tc)] = {digit}
+                    if elims:
+                        is_sashimi = not any(r in all_cols[c_fin] for r in fin_cover_rows)
+                        strat_id = f"{'sashimi' if is_sashimi else 'finned'}_{id_suffix}"
+                        strat_name = f"{'Sashimi' if is_sashimi else 'Finned'} {base_label}"
+                        fish_cells = [(r, c) for c in base_cols for r in sorted(all_cols[c] & cover_rows)]
+                        keep_map = {cell: [digit] for cell in fish_cells + fin_cells}
+                        c_desc = format_list([col_name(c) for c in base_cols])
+                        r_desc = format_list([row_name(r) for r in sorted(cover_rows)])
+                        return _make_result(
+                            move_kind="elimination",
+                            strategy_id=strat_id,
+                            strategy_name=strat_name,
+                            tier=tier,
+                            needs_pencil_marks=True,
+                            stages=[
+                                {
+                                    "title": f"Step 1 of 3 · Look for a {strat_name}",
+                                    "text": f"Check {c_desc} aligned across {r_desc}, with extra fin candidate(s) at {format_cells(fin_cells)} inside {box_name(b_fin)}.",
+                                    "highlights": _make_highlights(pattern_cells=fish_cells, pivot_cells=fin_cells),
+                                },
+                                {
+                                    "title": f"Step 2 of 3 · Either the Fin or the {base_label} Holds",
+                                    "text": f"On digit {digit}, either fin {format_cells(fin_cells)} is true, or {c_desc} form a locked {base_label} in {r_desc}. Any cell in {box_name(b_fin)} on {r_desc} outside those columns is blocked in both cases.",
+                                    "highlights": _make_highlights(
+                                        pattern_cells=fish_cells,
+                                        pivot_cells=fin_cells,
+                                        keep_candidates=keep_map,
+                                    ),
+                                },
+                                {
+                                    "title": "Step 3 of 3 · Candidate Elimination",
+                                    "text": f"Because both cases rule out digit {digit} inside {box_name(b_fin)} along {r_desc}, eliminate {format_elim_summary(elims)}.",
+                                    "highlights": _make_highlights(
+                                        pattern_cells=fish_cells,
+                                        pivot_cells=fin_cells,
+                                        target_cells=list(elims.keys()),
+                                        keep_candidates=keep_map,
+                                        eliminate_candidates=elims,
+                                    ),
+                                },
+                            ],
+                            eliminations=elims,
+                        )
+    return None
+
+
+def _find_x_cycle(board: Board, cands: CandsGrid, max_nodes: int = 10) -> Optional[dict]:
+    """Single-digit X-Cycles / Nice Loops: Rule 1 (Continuous), Rule 2 (Strong-Strong), Rule 3 (Weak-Weak)."""
+    max_expansions = 10_000
+
+    for digit in range(1, 10):
+        nodes = [(r, c) for r in range(GRID_SIZE) for c in range(GRID_SIZE) if board[r][c] == 0 and digit in cands[r][c]]
+        if len(nodes) < 4:
+            continue
+        node_set = set(nodes)
+        strong_adj: Dict[Cell, Set[Cell]] = {u: set() for u in nodes}
+        for _, _, _, cells in ALL_UNITS:
+            spots = [(r, c) for r, c in cells if board[r][c] == 0 and digit in cands[r][c]]
+            if len(spots) == 2:
+                u, v = spots
+                strong_adj[u].add(v)
+                strong_adj[v].add(u)
+
+        strong_starts = [u for u in nodes if strong_adj[u]]
+        if len(strong_starts) < 4:
+            continue
+        weak_adj: Dict[Cell, List[Cell]] = {u: sorted(PEERS[u] & node_set) for u in nodes}
+        strong_sorted: Dict[Cell, List[Cell]] = {u: sorted(strong_adj[u]) for u in nodes}
+
+        # Frontier items: (path, last_was_strong) starting from every strong link
+        frontier: List[Tuple[Tuple[Cell, ...], bool]] = [
+            ((u, v), True) for u in strong_starts for v in strong_sorted[u]
+        ]
+        visit_counts: Dict[Tuple[Cell, Cell, bool], int] = {}
+        expansions = 0
+
+        for depth in range(2, max_nodes + 1):
+            next_frontier: List[Tuple[Tuple[Cell, ...], bool]] = []
+            # Pass A: Check direct placements (Rule 2) and continuous loops (Rule 1) before weaker Rule 3 chains
+            if depth >= 4 and depth % 2 == 0:
+                for path, last_was_strong in frontier:
+                    if not last_was_strong:
+                        continue
+                    start, last = path[0], path[-1]
+                    # Rule 2: Odd loop (depth + 1) where two strong links meet at `start` -> direct placement!
+                    for nxt in weak_adj[last]:
+                        if nxt not in path and start in strong_adj[nxt]:
+                            full_loop = path + (nxt,)
+                            loop_len = len(full_loop)
+                            keep_map = {cell: [digit] for cell in full_loop}
+                            chain_str = " ".join(
+                                (f"{cell_name(*full_loop[i])} =" if i % 2 == 0 else f"{cell_name(*full_loop[i])} —")
+                                for i in range(loop_len)
+                            ) + f" {cell_name(*start)}"
+                            return _make_result(
+                                move_kind="placement",
+                                strategy_id="x_cycle_strong",
+                                strategy_name="X-Cycle (Strong Discontinuity)",
+                                tier="Diabolical",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for a Discontinuous X-Cycle",
+                                        "text": f"Trace the {loop_len}-cell alternating loop on digit {digit} meeting back at {cell_name(*start)}.",
+                                        "highlights": _make_highlights(pivot_cells=[start], pattern_cells=list(full_loop[1:])),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Two Strong Links Meet at {cell_name(*start)}",
+                                        "text": f"Along {chain_str}, assuming {cell_name(*start)} is NOT {digit} forces {cell_name(*nxt)} not to be {digit}, which via the closing strong link forces {cell_name(*start)} back to {digit}.",
+                                        "highlights": _make_highlights(
+                                            pivot_cells=[start],
+                                            pattern_cells=list(full_loop[1:]),
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": f"Step 3 of 3 · Place {digit} in {cell_name(*start)}",
+                                        "text": f"Because two strong links converge on {cell_name(*start)}, {cell_name(*start)} must be {digit}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=list(full_loop[1:]),
+                                            target_cells=[start],
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                ],
+                                placements=[(start, digit)],
+                            )
+
+            for path, last_was_strong in frontier:
+                start, last = path[0], path[-1]
+                if last_was_strong:
+                    # Rule 1: Even alternating loop closing with a weak link back to start
+                    if depth >= 4 and depth % 2 == 0 and start in PEERS[last]:
+                        path_set = set(path)
+                        elims: Dict[Cell, Set[int]] = {}
+                        for i in range(1, depth, 2):
+                            w1 = path[i]
+                            w2 = path[(i + 1) % depth]
+                            for t in sorted(PEERS[w1] & PEERS[w2]):
+                                if t not in path_set and board[t[0]][t[1]] == 0 and digit in cands[t[0]][t[1]]:
+                                    elims[t] = {digit}
+                        if elims:
+                            even_cells = list(path[0::2])
+                            odd_cells = list(path[1::2])
+                            keep_map = {cell: [digit] for cell in path}
+                            loop_str = " ".join(
+                                f"{cell_name(*path[i])} =" if i % 2 == 0 else f"{cell_name(*path[i])} —"
+                                for i in range(depth)
+                            ) + f" {cell_name(*path[0])}"
+                            return _make_result(
+                                move_kind="elimination",
+                                strategy_id="x_cycle_continuous",
+                                strategy_name="X-Cycle (Continuous Loop)",
+                                tier="Diabolical",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for a Continuous X-Cycle",
+                                        "text": f"Trace the closed {depth}-cell alternating loop on digit {digit} through {format_cells(path)}.",
+                                        "highlights": _make_highlights(pattern_cells=even_cells, pivot_cells=odd_cells),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Weak Links Become Strong on Digit {digit}",
+                                        "text": f"Because the loop ({loop_str}) alternates perfectly between strong and weak links on {digit}, one of the two alternating cell sets must hold {digit} — locking every weak-link house along the loop.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=even_cells,
+                                            pivot_cells=odd_cells,
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                        "text": f"Any external cell seeing both ends of a weak link in the loop cannot be {digit}: eliminate {format_elim_summary(elims)}.",
+                                        "highlights": _make_highlights(
+                                            pattern_cells=even_cells,
+                                            pivot_cells=odd_cells,
+                                            target_cells=list(elims.keys()),
+                                            keep_candidates=keep_map,
+                                            eliminate_candidates=elims,
+                                        ),
+                                    },
+                                ],
+                                eliminations=elims,
+                            )
+
+                    # Rule 3: Even-length open strong-to-strong chain (weak-weak discontinuity at common peers)
+                    if depth >= 4 and depth % 2 == 0:
+                        path_set = set(path)
+                        elims = {
+                            t: {digit}
+                            for t in sorted(PEERS[start] & PEERS[last])
+                            if t not in path_set and board[t[0]][t[1]] == 0 and digit in cands[t[0]][t[1]]
+                        }
+                        if elims:
+                            keep_map = {cell: [digit] for cell in path}
+                            chain_str = " ".join(
+                                (f"{cell_name(*path[i])} =" if i % 2 == 0 else f"{cell_name(*path[i])} —")
+                                if i < depth - 1 else cell_name(*path[i])
+                                for i in range(depth)
+                            )
+                            return _make_result(
+                                move_kind="elimination",
+                                strategy_id="x_cycle_weak",
+                                strategy_name="X-Cycle (Weak Discontinuity)",
+                                tier="Diabolical",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for an X-Cycle (X-Chain)",
+                                        "text": f"Trace the {depth}-cell alternating chain on digit {digit} from {cell_name(*start)} to {cell_name(*last)}.",
+                                        "highlights": _make_highlights(pivot_cells=[start, last], pattern_cells=list(path[1:-1])),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Chain Forces {digit} at an Endpoint",
+                                        "text": f"Following {chain_str}: if {cell_name(*start)} is not {digit}, the alternating strong/weak links force {cell_name(*last)} to be {digit}. Either way, at least one endpoint holds {digit}.",
+                                        "highlights": _make_highlights(
+                                            pivot_cells=[start, last],
+                                            pattern_cells=list(path[1:-1]),
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                        "text": f"Any cell seeing both {cell_name(*start)} and {cell_name(*last)} creates a weak-weak contradiction: eliminate {format_elim_summary(elims)}.",
+                                        "highlights": _make_highlights(
+                                            pivot_cells=[start, last],
+                                            pattern_cells=list(path[1:-1]),
+                                            target_cells=list(elims.keys()),
+                                            keep_candidates=keep_map,
+                                            eliminate_candidates=elims,
+                                        ),
+                                    },
+                                ],
+                                eliminations=elims,
+                            )
+
+                    # Expand via a weak link
+                    if depth < max_nodes:
+                        for nxt in weak_adj[last]:
+                            if nxt in path:
+                                continue
+                            expansions += 1
+                            if expansions > max_expansions:
+                                break
+                            vkey = (start, nxt, False)
+                            cnt = visit_counts.get(vkey, 0)
+                            if cnt < 2:
+                                visit_counts[vkey] = cnt + 1
+                                next_frontier.append((path + (nxt,), False))
+                else:
+                    # Expand via a strong link
+                    if depth < max_nodes:
+                        for nxt in strong_sorted[last]:
+                            if nxt in path:
+                                continue
+                            expansions += 1
+                            if expansions > max_expansions:
+                                break
+                            vkey = (start, nxt, True)
+                            cnt = visit_counts.get(vkey, 0)
+                            if cnt < 2:
+                                visit_counts[vkey] = cnt + 1
+                                next_frontier.append((path + (nxt,), True))
+
+                if expansions > max_expansions:
+                    break
+            if expansions > max_expansions or not next_frontier:
+                break
+            frontier = next_frontier
+    return None
+
+
+def _find_3d_medusa(board: Board, cands: CandsGrid) -> Optional[dict]:
+    """Multi-digit 2-coloring across bi-value cells and bi-local house links (SudokuWiki Rules 1-6)."""
+    Lit = Tuple[int, int, int]
+    adj: Dict[Lit, Set[Lit]] = {}
+
+    # Bi-value cell strong links
+    for r in range(GRID_SIZE):
+        for c in range(GRID_SIZE):
+            if board[r][c] == 0 and len(cands[r][c]) == 2:
+                d1, d2 = sorted(cands[r][c])
+                u, v = (r, c, d1), (r, c, d2)
+                adj.setdefault(u, set()).add(v)
+                adj.setdefault(v, set()).add(u)
+
+    # Bi-local house strong links
+    for _, _, _, cells in ALL_UNITS:
+        for d in range(1, 10):
+            spots = [(r, c) for r, c in cells if board[r][c] == 0 and d in cands[r][c]]
+            if len(spots) == 2:
+                u, v = (spots[0][0], spots[0][1], d), (spots[1][0], spots[1][1], d)
+                adj.setdefault(u, set()).add(v)
+                adj.setdefault(v, set()).add(u)
+
+    def _lits_to_map(lits: Sequence[Lit]) -> Dict[Cell, List[int]]:
+        out: Dict[Cell, List[int]] = {}
+        for r, c, d in sorted(set(lits)):
+            out.setdefault((r, c), []).append(d)
+        return out
+
+    visited: Set[Lit] = set()
+    for start in sorted(adj):
+        if start in visited:
+            continue
+        color: Dict[Lit, int] = {start: 0}
+        queue: Deque[Lit] = deque([start])
+        visited.add(start)
+        bipartite = True
+        while queue:
+            cur = queue.popleft()
+            for nxt in sorted(adj[cur]):
+                if nxt not in color:
+                    color[nxt] = 1 - color[cur]
+                    visited.add(nxt)
+                    queue.append(nxt)
+                elif color[nxt] == color[cur]:
+                    bipartite = False
+        if not bipartite or len(color) < 3:
+            continue
+        if len({d for _, _, d in color}) < 2:
+            # Single-digit components belong to Simple Colouring
+            continue
+
+        group0 = sorted(lit for lit, col in color.items() if col == 0)
+        group1 = sorted(lit for lit, col in color.items() if col == 1)
+        cells0 = sorted({(r, c) for r, c, _ in group0})
+        cells1 = sorted({(r, c) for r, c, _ in group1})
+
+        # Rule 1 (Twice in a Cell) & Rule 2 (Twice in a Unit) -> eliminate entire bad_group
+        for bad_group, good_group in ((group0, group1), (group1, group0)):
+            seen_cell: Dict[Cell, int] = {}
+            clash_desc: Optional[str] = None
+            rule_title = ""
+            for r, c, d in bad_group:
+                if (r, c) in seen_cell:
+                    clash_desc = f"cell {cell_name(r, c)} gets two same-colored candidates ({seen_cell[(r, c)]} and {d})"
+                    rule_title = "Rule 1: Twice in a Cell"
+                    break
+                seen_cell[(r, c)] = d
+            if clash_desc is None:
+                for (r1, c1, d1), (r2, c2, d2) in combinations(bad_group, 2):
+                    if d1 == d2 and (r2, c2) in PEERS[(r1, c1)]:
+                        clash_desc = f"{cell_name(r1, c1)} and {cell_name(r2, c2)} share a unit with same-colored digit {d1}"
+                        rule_title = "Rule 2: Twice in a Unit"
+                        break
+            if clash_desc is not None:
+                elims: Dict[Cell, Set[int]] = {}
+                for r, c, d in bad_group:
+                    elims.setdefault((r, c), set()).add(d)
+                good_cells = sorted({(r, c) for r, c, _ in good_group})
+                bad_cells = sorted(elims.keys())
+                keep_map = _lits_to_map(good_group)
+                return _make_result(
+                    move_kind="elimination",
+                    strategy_id="medusa_3d",
+                    strategy_name="3D Medusa",
+                    tier="Diabolical",
+                    needs_pencil_marks=True,
+                    stages=[
+                        {
+                            "title": "Step 1 of 3 · Look for a 3D Medusa Network",
+                            "text": f"Color linked bi-value and bi-local candidates into two alternating sets across {format_cells(sorted(set(cells0) | set(cells1)))}.",
+                            "highlights": _make_highlights(pattern_cells=good_cells, pivot_cells=bad_cells),
+                        },
+                        {
+                            "title": f"Step 2 of 3 · Contradiction ({rule_title})",
+                            "text": f"In the dashed color set, {clash_desc} — proving that entire color set must be false.",
+                            "highlights": _make_highlights(
+                                pattern_cells=good_cells,
+                                pivot_cells=bad_cells,
+                                keep_candidates=keep_map,
+                            ),
+                        },
+                        {
+                            "title": "Step 3 of 3 · Candidate Elimination",
+                            "text": f"Eliminate the contradicted color set: remove {format_elim_summary(elims)}.",
+                            "highlights": _make_highlights(
+                                pattern_cells=good_cells,
+                                target_cells=bad_cells,
+                                keep_candidates=keep_map,
+                                eliminate_candidates=elims,
+                            ),
+                        },
+                    ],
+                    eliminations=elims,
+                )
+
+        # Build quick lookup indexes for Rules 3, 4, 5, 6
+        cell_colors: Dict[Cell, Set[int]] = {}
+        by_color_digit: Tuple[Dict[int, Set[Cell]], Dict[int, Set[Cell]]] = (
+            {d: set() for d in range(1, 10)},
+            {d: set() for d in range(1, 10)},
+        )
+        for r, c, d in group0:
+            cell_colors.setdefault((r, c), set()).add(0)
+            by_color_digit[0][d].add((r, c))
+        for r, c, d in group1:
+            cell_colors.setdefault((r, c), set()).add(1)
+            by_color_digit[1][d].add((r, c))
+
+        # Rule 3 (Two Colors in a Cell), Rule 4 (Two Colors Elsewhere), Rule 5 (Unit + Cell)
+        elims_345: Dict[Cell, Set[int]] = {}
+        reason_345 = ""
+        for r in range(GRID_SIZE):
+            for c in range(GRID_SIZE):
+                if board[r][c] != 0:
+                    continue
+                cell = (r, c)
+                c_cols = cell_colors.get(cell, set())
+                for d in sorted(cands[r][c]):
+                    if (r, c, d) in color:
+                        continue
+                    # Rule 3: cell already holds both colors on other digits
+                    if 0 in c_cols and 1 in c_cols:
+                        elims_345.setdefault(cell, set()).add(d)
+                        reason_345 = reason_345 or f"cell {cell_name(r, c)} already contains candidates of both colors, so uncolored candidates cannot survive"
+                        continue
+                    sees0 = bool(PEERS[cell] & by_color_digit[0][d])
+                    sees1 = bool(PEERS[cell] & by_color_digit[1][d])
+                    # Rule 4: sees both colors on digit d
+                    if sees0 and sees1:
+                        elims_345.setdefault(cell, set()).add(d)
+                        reason_345 = reason_345 or f"candidate {d} in {cell_name(r, c)} sees both colored sets of {d}"
+                        continue
+                    # Rule 5: cell has one color on another digit and sees opposite color on d
+                    if (0 in c_cols and sees1) or (1 in c_cols and sees0):
+                        elims_345.setdefault(cell, set()).add(d)
+                        reason_345 = reason_345 or f"candidate {d} in {cell_name(r, c)} shares its cell with one color and sees the opposite color on {d}"
+        if elims_345:
+            keep_map = _lits_to_map(group0 + group1)
+            return _make_result(
+                move_kind="elimination",
+                strategy_id="medusa_3d",
+                strategy_name="3D Medusa",
+                tier="Diabolical",
+                needs_pencil_marks=True,
+                stages=[
+                    {
+                        "title": "Step 1 of 3 · Look for a 3D Medusa Network",
+                        "text": f"Trace the alternating two-color candidate web across {format_cells(sorted(set(cells0) | set(cells1)))}.",
+                        "highlights": _make_highlights(pattern_cells=cells0, pivot_cells=cells1),
+                    },
+                    {
+                        "title": "Step 2 of 3 · Both Colors Block Uncolored Candidates",
+                        "text": f"Either all solid-framed candidates are true or all dashed-framed candidates are true — and {reason_345}.",
+                        "highlights": _make_highlights(
+                            pattern_cells=cells0,
+                            pivot_cells=cells1,
+                            keep_candidates=keep_map,
+                        ),
+                    },
+                    {
+                        "title": "Step 3 of 3 · Candidate Elimination",
+                        "text": f"Because neither color allows the blocked candidates, eliminate {format_elim_summary(elims_345)}.",
+                        "highlights": _make_highlights(
+                            pattern_cells=cells0,
+                            pivot_cells=cells1,
+                            target_cells=list(elims_345.keys()),
+                            keep_candidates=keep_map,
+                            eliminate_candidates=elims_345,
+                        ),
+                    },
+                ],
+                eliminations=elims_345,
+            )
+
+        # Rule 6: Uncolored empty cell whose EVERY candidate sees the same color -> that color empties the cell!
+        for bad_idx, bad_group, good_group in ((0, group0, group1), (1, group1, group0)):
+            emptied_cell: Optional[Cell] = None
+            for r in range(GRID_SIZE):
+                for c in range(GRID_SIZE):
+                    cell = (r, c)
+                    if board[r][c] != 0 or cell in cell_colors or not cands[r][c]:
+                        continue
+                    if all(bool(PEERS[cell] & by_color_digit[bad_idx][d]) for d in cands[r][c]):
+                        emptied_cell = cell
+                        break
+                if emptied_cell is not None:
+                    break
+            if emptied_cell is not None:
+                elims = {}
+                for r, c, d in bad_group:
+                    elims.setdefault((r, c), set()).add(d)
+                good_cells = sorted({(r, c) for r, c, _ in good_group})
+                bad_cells = sorted(elims.keys())
+                keep_map = _lits_to_map(good_group)
+                return _make_result(
+                    move_kind="elimination",
+                    strategy_id="medusa_3d",
+                    strategy_name="3D Medusa",
+                    tier="Diabolical",
+                    needs_pencil_marks=True,
+                    stages=[
+                        {
+                            "title": "Step 1 of 3 · Look for a 3D Medusa (Emptied Cell)",
+                            "text": f"Examine the two-color network alongside uncolored cell {cell_name(*emptied_cell)}.",
+                            "highlights": _make_highlights(
+                                pattern_cells=good_cells,
+                                pivot_cells=bad_cells,
+                                secondary_cells=[emptied_cell],
+                            ),
+                        },
+                        {
+                            "title": f"Step 2 of 3 · One Color Empties {cell_name(*emptied_cell)}",
+                            "text": f"Every candidate of {cell_name(*emptied_cell)} ({format_digits(cands[emptied_cell[0]][emptied_cell[1]])}) sees a dashed-color candidate, so assuming that color leaves {cell_name(*emptied_cell)} with no legal digit.",
+                            "highlights": _make_highlights(
+                                pattern_cells=good_cells,
+                                pivot_cells=bad_cells,
+                                secondary_cells=[emptied_cell],
+                                keep_candidates=keep_map,
+                            ),
+                        },
+                        {
+                            "title": "Step 3 of 3 · Candidate Elimination",
+                            "text": f"Eliminate the invalid color set: remove {format_elim_summary(elims)}.",
+                            "highlights": _make_highlights(
+                                pattern_cells=good_cells,
+                                secondary_cells=[emptied_cell],
+                                target_cells=bad_cells,
+                                keep_candidates=keep_map,
+                                eliminate_candidates=elims,
+                            ),
+                        },
+                    ],
+                    eliminations=elims,
+                )
+    return None
+
+
+def _find_wxyz_wing(board: Board, cands: CandsGrid) -> Optional[dict]:
+    """4-cell Bent Quad (WXYZ-Wing) with 4 digits and at most 1 non-restricted digit."""
+    eligible = {
+        (r, c)
+        for r in range(GRID_SIZE)
+        for c in range(GRID_SIZE)
+        if board[r][c] == 0 and 2 <= len(cands[r][c]) <= 4
+    }
+    if len(eligible) < 4:
+        return None
+
+    seen_quads: Set[Tuple[Cell, Cell, Cell, Cell]] = set()
+    house_pairs: Set[Tuple[Cell, Cell]] = set()
+    for _, _, _, cells in ALL_UNITS:
+        in_h = [c for c in cells if c in eligible]
+        for c1, c2 in combinations(in_h, 2):
+            u12 = cands[c1[0]][c1[1]] | cands[c2[0]][c2[1]]
+            if 3 <= len(u12) <= 4:
+                house_pairs.add((c1, c2) if c1 < c2 else (c2, c1))
+
+    for c1, c2 in sorted(house_pairs):
+        u12 = cands[c1[0]][c1[1]] | cands[c2[0]][c2[1]]
+        pool12 = [
+            c for c in sorted((PEERS[c1] | PEERS[c2]) & eligible)
+            if c not in (c1, c2) and len(u12 | cands[c[0]][c[1]]) <= 4
+        ]
+        for idx, c3 in enumerate(pool12):
+            u123 = u12 | cands[c3[0]][c3[1]]
+            c4_pool = sorted(
+                (set(pool12[idx + 1:]) | ((PEERS[c3] & eligible) - {c1, c2, c3}))
+            )
+            for c4 in c4_pool:
+                u1234 = u123 | cands[c4[0]][c4[1]]
+                if len(u1234) != 4:
+                    continue
+                quad = tuple(sorted((c1, c2, c3, c4)))
+                if quad in seen_quads:
+                    continue
+                seen_quads.add(quad)
+                # Exclude single-house Naked Quads
+                if (
+                    len({r for r, _ in quad}) == 1
+                    or len({c for _, c in quad}) == 1
+                    or len({box_index(r, c) for r, c in quad}) == 1
+                ):
+                    continue
+
+                non_restricted: List[int] = []
+                holders_by_d: Dict[int, List[Cell]] = {}
+                for d in sorted(u1234):
+                    holders = [q for q in quad if d in cands[q[0]][q[1]]]
+                    holders_by_d[d] = holders
+                    if any(v not in PEERS[u] for u, v in combinations(holders, 2)):
+                        non_restricted.append(d)
+                        if len(non_restricted) > 1:
+                            break
+                if len(non_restricted) > 1:
+                    continue
+
+                z_candidates = non_restricted if len(non_restricted) == 1 else sorted(u1234)
+                quad_set = set(quad)
+                for z in z_candidates:
+                    z_holders = holders_by_d[z]
+                    if len(z_holders) < 2:
+                        continue
+                    common_peers = frozenset.intersection(*(PEERS[q] for q in z_holders))
+                    elims = {
+                        cell: {z}
+                        for cell in sorted(common_peers)
+                        if cell not in quad_set and board[cell[0]][cell[1]] == 0 and z in cands[cell[0]][cell[1]]
+                    }
+                    if elims:
+                        # Highlight most-connected cell as pivot for human clarity
+                        pivot = max(quad, key=lambda q: sum(1 for o in quad if o != q and o in PEERS[q]))
+                        wings = [q for q in quad if q != pivot]
+                        keep_map = {q: sorted(cands[q[0]][q[1]]) for q in quad}
+                        rest_digits = sorted(u1234 - {z})
+                        return _make_result(
+                            move_kind="elimination",
+                            strategy_id="wxyz_wing",
+                            strategy_name="WXYZ-Wing",
+                            tier="Diabolical",
+                            needs_pencil_marks=True,
+                            stages=[
+                                {
+                                    "title": "Step 1 of 3 · Look for a WXYZ-Wing",
+                                    "text": f"Examine the 4-cell bent quad {format_cells(quad)} holding only four candidates {format_digits(u1234)}.",
+                                    "highlights": _make_highlights(pivot_cells=[pivot], pattern_cells=wings),
+                                },
+                                {
+                                    "title": f"Step 2 of 3 · Restricted Digits Lock {z}",
+                                    "text": f"Digits {format_digits(rest_digits)} are each mutually visible across {format_cells(quad)}, so they can fill at most 3 of the 4 cells. Therefore at least one of {format_cells(z_holders)} must be {z}.",
+                                    "highlights": _make_highlights(
+                                        pivot_cells=[pivot],
+                                        pattern_cells=wings,
+                                        keep_candidates=keep_map,
+                                    ),
+                                },
+                                {
+                                    "title": "Step 3 of 3 · Candidate Elimination",
+                                    "text": f"Any cell seeing all {z}-holders ({format_cells(z_holders)}) cannot be {z}: eliminate {format_elim_summary(elims)}.",
+                                    "highlights": _make_highlights(
+                                        pivot_cells=[pivot],
+                                        pattern_cells=wings,
+                                        target_cells=list(elims.keys()),
+                                        keep_candidates=keep_map,
+                                        eliminate_candidates=elims,
+                                    ),
+                                },
+                            ],
+                            eliminations=elims,
+                        )
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Tier 4 — Extreme Strategies (Finned Swordfish, Sue de Coq, ALS-XZ,
+# ALS-XY-Wing, AIC, Grouped AIC) & Extreme Fallback
+# ---------------------------------------------------------------------------
+
+def _find_sue_de_coq(board: Board, cands: CandsGrid) -> Optional[dict]:
+    """Two-Sector Disjoint Subsets (Sue de Coq) at Box-Line intersections."""
+    lines = [(row_name(r), ROW_UNITS[r]) for r in range(GRID_SIZE)] + [
+        (col_name(c), COL_UNITS[c]) for c in range(GRID_SIZE)
+    ]
+
+    for b_idx, b_cells in enumerate(BOX_UNITS):
+        b_set = set(b_cells)
+        for l_label, l_cells in lines:
+            inter = sorted(c for c in l_cells if c in b_set and board[c[0]][c[1]] == 0)
+            if len(inter) < 2:
+                continue
+            l_set = set(l_cells)
+            line_rest = [c for c in l_cells if c not in b_set and board[c[0]][c[1]] == 0 and len(cands[c[0]][c[1]]) >= 2]
+            box_rest = [c for c in b_cells if c not in l_set and board[c[0]][c[1]] == 0 and len(cands[c[0]][c[1]]) >= 2]
+            if not line_rest or not box_rest:
+                continue
+
+            for inter_size in (2, 3):
+                if len(inter) < inter_size:
+                    continue
+                for I in combinations(inter, inter_size):
+                    V_I: Set[int] = set().union(*(cands[r][c] for r, c in I))
+                    if len(V_I) < inter_size + 2:
+                        continue
+                    # Pre-build valid C_L and C_B subsets (1..2 cells each) that overlap V_I
+                    cand_L = []
+                    for sz_l in (1, 2):
+                        for C_L in combinations(line_rest, sz_l):
+                            V_L: Set[int] = set().union(*(cands[r][c] for r, c in C_L))
+                            if V_L & V_I:
+                                cand_L.append((C_L, V_L))
+                    cand_B = []
+                    for sz_b in (1, 2):
+                        for C_B in combinations(box_rest, sz_b):
+                            V_B: Set[int] = set().union(*(cands[r][c] for r, c in C_B))
+                            if V_B & V_I:
+                                cand_B.append((C_B, V_B))
+
+                    for C_L, V_L in cand_L:
+                        for C_B, V_B in cand_B:
+                            if not V_L.isdisjoint(V_B):
+                                continue
+                            V_all = V_I | V_L | V_B
+                            total_cells = len(I) + len(C_L) + len(C_B)
+                            if len(V_all) != total_cells:
+                                continue
+
+                            V_line_lock = V_L | (V_I - V_B)
+                            V_box_lock = V_B | (V_I - V_L)
+                            C_L_set = set(C_L)
+                            C_B_set = set(C_B)
+                            elims: Dict[Cell, Set[int]] = {}
+
+                            for cell in line_rest:
+                                if cell not in C_L_set:
+                                    rem = cands[cell[0]][cell[1]] & V_line_lock
+                                    if rem:
+                                        elims.setdefault(cell, set()).update(rem)
+                            for cell in box_rest:
+                                if cell not in C_B_set:
+                                    rem = cands[cell[0]][cell[1]] & V_box_lock
+                                    if rem:
+                                        elims.setdefault(cell, set()).update(rem)
+
+                            if elims:
+                                keep_map: Dict[Cell, Sequence[int]] = {}
+                                for cell in list(I) + list(C_L) + list(C_B):
+                                    keep_map[cell] = sorted(cands[cell[0]][cell[1]])
+                                return _make_result(
+                                    move_kind="elimination",
+                                    strategy_id="sue_de_coq",
+                                    strategy_name="Sue de Coq",
+                                    tier="Extreme",
+                                    needs_pencil_marks=True,
+                                    stages=[
+                                        {
+                                            "title": "Step 1 of 3 · Look for a Sue de Coq",
+                                            "text": f"Examine intersection {format_cells(I)} ({box_name(b_idx)} & {l_label}) together with line subset {format_cells(C_L)} and box subset {format_cells(C_B)}.",
+                                            "highlights": _make_highlights(
+                                                pivot_cells=I,
+                                                pattern_cells=C_L,
+                                                secondary_cells=C_B,
+                                            ),
+                                        },
+                                        {
+                                            "title": f"Step 2 of 3 · {total_cells} Cells Lock {format_digits(V_all)}",
+                                            "text": f"Because {format_cells(C_L)} ({format_digits(V_L)}) and {format_cells(C_B)} ({format_digits(V_B)}) share no candidates, all {total_cells} digits {format_digits(V_all)} must appear once across {format_cells(list(I) + list(C_L) + list(C_B))} — locking {format_digits(V_line_lock)} in {l_label} and {format_digits(V_box_lock)} in {box_name(b_idx)}.",
+                                            "highlights": _make_highlights(
+                                                pivot_cells=I,
+                                                pattern_cells=C_L,
+                                                secondary_cells=C_B,
+                                                keep_candidates=keep_map,
+                                            ),
+                                        },
+                                        {
+                                            "title": "Step 3 of 3 · Candidate Elimination",
+                                            "text": f"Clear the locked line and box digits elsewhere in {l_label} and {box_name(b_idx)}: eliminate {format_elim_summary(elims)}.",
+                                            "highlights": _make_highlights(
+                                                pivot_cells=I,
+                                                pattern_cells=C_L,
+                                                secondary_cells=C_B,
+                                                target_cells=list(elims.keys()),
+                                                keep_candidates=keep_map,
+                                                eliminate_candidates=elims,
+                                            ),
+                                        },
+                                    ],
+                                    eliminations=elims,
+                                )
+    return None
+
+
+@dataclass
+class _ALS:
+    cells: Tuple[Cell, ...]
+    cell_set: FrozenSet[Cell]
+    digits: FrozenSet[int]
+    house_label: str
+    d_cells: Dict[int, FrozenSet[Cell]]
+    d_peers: Dict[int, FrozenSet[Cell]]
+
+
+def _collect_als_list(board: Board, cands: CandsGrid, max_size: int = 4) -> List[_ALS]:
+    empty_total = sum(1 for r in range(GRID_SIZE) for c in range(GRID_SIZE) if board[r][c] == 0)
+    eff_max = min(max_size, 3) if empty_total > 45 else max_size
+    seen: Set[Tuple[Tuple[Cell, ...], FrozenSet[int]]] = set()
+    als_list: List[_ALS] = []
+
+    for _, _, unit_label, cells in ALL_UNITS:
+        empties = [(r, c) for r, c in cells if board[r][c] == 0 and 2 <= len(cands[r][c]) <= eff_max + 1]
+        for n in range(1, min(eff_max, len(empties)) + 1):
+            for combo in combinations(empties, n):
+                digits_set: Set[int] = set()
+                for r, c in combo:
+                    digits_set |= cands[r][c]
+                if len(digits_set) != n + 1:
+                    continue
+                ordered = tuple(sorted(combo))
+                f_digits = frozenset(digits_set)
+                key = (ordered, f_digits)
+                if key in seen:
+                    continue
+                seen.add(key)
+                d_cells: Dict[int, FrozenSet[Cell]] = {}
+                d_peers: Dict[int, FrozenSet[Cell]] = {}
+                for d in f_digits:
+                    holders = frozenset(cell for cell in ordered if d in cands[cell[0]][cell[1]])
+                    d_cells[d] = holders
+                    d_peers[d] = frozenset.intersection(*(PEERS[cell] for cell in holders))
+                als_list.append(
+                    _ALS(
+                        cells=ordered,
+                        cell_set=frozenset(ordered),
+                        digits=f_digits,
+                        house_label=unit_label,
+                        d_cells=d_cells,
+                        d_peers=d_peers,
+                    )
+                )
+    return als_list
+
+
+def _shared_rccs(als_a: _ALS, als_b: _ALS) -> List[int]:
+    common = als_a.digits & als_b.digits
+    if not common:
+        return []
+    return [x for x in sorted(common) if als_b.d_cells[x].issubset(als_a.d_peers[x])]
+
+
+def _find_als_xz(board: Board, cands: CandsGrid) -> Optional[dict]:
+    """Almost Locked Sets XZ-Rule (Singly Linked & Doubly Linked)."""
+    als_list = _collect_als_list(board, cands, max_size=4)
+    if len(als_list) < 2:
+        return None
+    # Prefer smaller, easier-to-read ALSs first
+    als_list.sort(key=lambda a: (len(a.cells), a.cells))
+
+    for i in range(len(als_list)):
+        A = als_list[i]
+        for j in range(i + 1, len(als_list)):
+            B = als_list[j]
+            if not A.cell_set.isdisjoint(B.cell_set):
+                continue
+            common = A.digits & B.digits
+            if len(common) < 2:
+                continue
+            rccs = _shared_rccs(A, B)
+            if not rccs:
+                continue
+
+            elims: Dict[Cell, Set[int]] = {}
+            is_doubly = len(rccs) >= 2
+            if is_doubly:
+                x1, x2 = rccs[0], rccs[1]
+                rcc_pair = {x1, x2}
+                union_cells = A.cell_set | B.cell_set
+                for x in rccs:
+                    for t in sorted((A.d_peers[x] & B.d_peers[x]) - union_cells):
+                        if board[t[0]][t[1]] == 0 and x in cands[t[0]][t[1]]:
+                            elims.setdefault(t, set()).add(x)
+                for d in sorted(A.digits - rcc_pair):
+                    for t in sorted(A.d_peers[d] - A.cell_set):
+                        if board[t[0]][t[1]] == 0 and d in cands[t[0]][t[1]]:
+                            elims.setdefault(t, set()).add(d)
+                for d in sorted(B.digits - rcc_pair):
+                    for t in sorted(B.d_peers[d] - B.cell_set):
+                        if board[t[0]][t[1]] == 0 and d in cands[t[0]][t[1]]:
+                            elims.setdefault(t, set()).add(d)
+            else:
+                x = rccs[0]
+                union_cells = A.cell_set | B.cell_set
+                for z in sorted(common - {x}):
+                    for t in sorted((A.d_peers[z] & B.d_peers[z]) - union_cells):
+                        if board[t[0]][t[1]] == 0 and z in cands[t[0]][t[1]]:
+                            elims.setdefault(t, set()).add(z)
+
+            if elims:
+                keep_map = {cell: sorted(cands[cell[0]][cell[1]]) for cell in A.cells + B.cells}
+                if is_doubly:
+                    title_suffix = "Doubly-Linked ALS-XZ"
+                    step2_text = (
+                        f"ALS A ({format_cells(A.cells)}, {format_digits(A.digits)}) and ALS B "
+                        f"({format_cells(B.cells)}, {format_digits(B.digits)}) share two Restricted Common Candidates "
+                        f"{format_digits(rccs[:2])}. Because neither set can hold both, all remaining candidates lock inside their own ALS."
+                    )
+                else:
+                    x = rccs[0]
+                    z_list = sorted({d for ds in elims.values() for d in ds})
+                    title_suffix = "ALS-XZ"
+                    step2_text = (
+                        f"ALS A ({format_cells(A.cells)}, {format_digits(A.digits)}) and ALS B "
+                        f"({format_cells(B.cells)}, {format_digits(B.digits)}) share Restricted Common Candidate {x}. "
+                        f"Because {x} cannot appear in both sets, at least one set locks onto {format_digits(z_list)}."
+                    )
+                return _make_result(
+                    move_kind="elimination",
+                    strategy_id="als_xz",
+                    strategy_name="ALS-XZ",
+                    tier="Extreme",
+                    needs_pencil_marks=True,
+                    stages=[
+                        {
+                            "title": f"Step 1 of 3 · Look for an {title_suffix}",
+                            "text": f"Examine Almost Locked Set A ({format_cells(A.cells)} in {A.house_label}) and Almost Locked Set B ({format_cells(B.cells)} in {B.house_label}).",
+                            "highlights": _make_highlights(pivot_cells=A.cells, pattern_cells=B.cells),
+                        },
+                        {
+                            "title": f"Step 2 of 3 · Restricted Common Candidate(s) {format_digits(rccs)}",
+                            "text": step2_text,
+                            "highlights": _make_highlights(
+                                pivot_cells=A.cells,
+                                pattern_cells=B.cells,
+                                keep_candidates=keep_map,
+                            ),
+                        },
+                        {
+                            "title": "Step 3 of 3 · Candidate Elimination",
+                            "text": f"Eliminate candidates seeing all occurrences in the locked ALS structure: remove {format_elim_summary(elims)}.",
+                            "highlights": _make_highlights(
+                                pivot_cells=A.cells,
+                                pattern_cells=B.cells,
+                                target_cells=list(elims.keys()),
+                                keep_candidates=keep_map,
+                                eliminate_candidates=elims,
+                            ),
+                        },
+                    ],
+                    eliminations=elims,
+                )
+    return None
+
+
+def _find_als_xy_wing(board: Board, cands: CandsGrid) -> Optional[dict]:
+    """Three-ALS XY-Wing: hinge ALS C linked to pincer ALSs A (via RCC x) and B (via RCC y)."""
+    als_list = _collect_als_list(board, cands, max_size=3)
+    if len(als_list) < 3:
+        return None
+    als_list.sort(key=lambda a: (len(a.cells), a.cells))
+    if len(als_list) > 180:
+        als_list = als_list[:180]
+
+    n = len(als_list)
+    rcc_adj: List[List[Tuple[int, List[int]]]] = [[] for _ in range(n)]
+    for i in range(n):
+        Ai = als_list[i]
+        for j in range(i + 1, n):
+            Aj = als_list[j]
+            if not Ai.cell_set.isdisjoint(Aj.cell_set):
+                continue
+            rccs = _shared_rccs(Ai, Aj)
+            if rccs:
+                rcc_adj[i].append((j, rccs))
+                rcc_adj[j].append((i, rccs))
+
+    for c_idx in range(n):
+        neighbors = rcc_adj[c_idx]
+        if len(neighbors) < 2:
+            continue
+        C = als_list[c_idx]
+        for (a_idx, rccs_ac), (b_idx, rccs_bc) in combinations(neighbors, 2):
+            A = als_list[a_idx]
+            B = als_list[b_idx]
+            if not A.cell_set.isdisjoint(B.cell_set):
+                continue
+            common_ab = A.digits & B.digits
+            if not common_ab:
+                continue
+            for x in rccs_ac:
+                for y in rccs_bc:
+                    if x == y:
+                        continue
+                    z_pool = sorted(common_ab - {x, y})
+                    if not z_pool:
+                        continue
+                    union_abc = A.cell_set | B.cell_set | C.cell_set
+                    for z in z_pool:
+                        targets = (A.d_peers[z] & B.d_peers[z]) - union_abc
+                        elims = {
+                            t: {z}
+                            for t in sorted(targets)
+                            if board[t[0]][t[1]] == 0 and z in cands[t[0]][t[1]]
+                        }
+                        if elims:
+                            keep_map = {cell: sorted(cands[cell[0]][cell[1]]) for cell in A.cells + B.cells + C.cells}
+                            return _make_result(
+                                move_kind="elimination",
+                                strategy_id="als_xy_wing",
+                                strategy_name="ALS-XY-Wing",
+                                tier="Extreme",
+                                needs_pencil_marks=True,
+                                stages=[
+                                    {
+                                        "title": "Step 1 of 3 · Look for an ALS-XY-Wing",
+                                        "text": f"Examine hinge ALS C ({format_cells(C.cells)}) linking pincer ALS A ({format_cells(A.cells)}) and pincer ALS B ({format_cells(B.cells)}).",
+                                        "highlights": _make_highlights(
+                                            pivot_cells=C.cells,
+                                            pattern_cells=A.cells + B.cells,
+                                        ),
+                                    },
+                                    {
+                                        "title": f"Step 2 of 3 · Hinge Links RCC {x} and RCC {y}",
+                                        "text": f"Hinge C ({format_digits(C.digits)}) shares RCC {x} with A ({format_digits(A.digits)}) and RCC {y} with B ({format_digits(B.digits)}). Because C can only drop at most one candidate, either A drops {x} or B drops {y} — locking {z} in A or B.",
+                                        "highlights": _make_highlights(
+                                            pivot_cells=C.cells,
+                                            pattern_cells=A.cells + B.cells,
+                                            keep_candidates=keep_map,
+                                        ),
+                                    },
+                                    {
+                                        "title": "Step 3 of 3 · Candidate Elimination",
+                                        "text": f"Any cell seeing all {z}-holders in both A and B cannot be {z}: eliminate {format_elim_summary(elims)}.",
+                                        "highlights": _make_highlights(
+                                            pivot_cells=C.cells,
+                                            pattern_cells=A.cells + B.cells,
+                                            target_cells=list(elims.keys()),
+                                            keep_candidates=keep_map,
+                                            eliminate_candidates=elims,
+                                        ),
+                                    },
+                                ],
+                                eliminations=elims,
+                            )
+    return None
+
+
+def _find_aic(
+    board: Board,
+    cands: CandsGrid,
+    allow_groups: bool = False,
+    max_nodes: int = 10,
+) -> Optional[dict]:
+    """Alternating Inference Chains (AIC Type 1 & Type 2), optionally with Box-Line grouped strong links."""
+    # Node format: (kind: "cell"|"group", cells: Tuple[Cell, ...], digit: int)
+    Node = Tuple[str, Tuple[Cell, ...], int]
+
+    all_nodes: List[Node] = []
+    node_cell_sets: Dict[Node, FrozenSet[Cell]] = {}
+    node_peers: Dict[Node, FrozenSet[Cell]] = {}
+    by_digit: Dict[int, List[Node]] = {d: [] for d in range(1, 10)}
+    by_cell: Dict[Cell, List[Node]] = {}
+
+    for r in range(GRID_SIZE):
+        for c in range(GRID_SIZE):
+            if board[r][c] == 0:
+                for d in sorted(cands[r][c]):
+                    nd: Node = ("cell", ((r, c),), d)
+                    all_nodes.append(nd)
+                    node_cell_sets[nd] = frozenset(((r, c),))
+                    node_peers[nd] = PEERS[(r, c)]
+                    by_digit[d].append(nd)
+                    by_cell.setdefault((r, c), []).append(nd)
+
+    if allow_groups:
+        seen_groups: Set[Tuple[Tuple[Cell, ...], int]] = set()
+        for b_idx, b_cells in enumerate(BOX_UNITS):
+            b_set = set(b_cells)
+            br, bc = (b_idx // 3) * 3, (b_idx % 3) * 3
+            mini_lines = [tuple((r, c) for c in range(bc, bc + 3)) for r in range(br, br + 3)] + [
+                tuple((r, c) for r in range(br, br + 3)) for c in range(bc, bc + 3)
+            ]
+            for seg in mini_lines:
+                for d in range(1, 10):
+                    holders = tuple(sorted(cell for cell in seg if board[cell[0]][cell[1]] == 0 and d in cands[cell[0]][cell[1]]))
+                    if 2 <= len(holders) <= 3 and (holders, d) not in seen_groups:
+                        seen_groups.add((holders, d))
+                        nd = ("group", holders, d)
+                        all_nodes.append(nd)
+                        node_cell_sets[nd] = frozenset(holders)
+                        node_peers[nd] = frozenset.intersection(*(PEERS[cell] for cell in holders))
+                        by_digit[d].append(nd)
+
+    strong_adj: Dict[Node, Set[Node]] = {nd: set() for nd in all_nodes}
+
+    # Bi-value cell strong links
+    for cell, c_nodes in by_cell.items():
+        if len(c_nodes) == 2:
+            u, v = c_nodes
+            strong_adj[u].add(v)
+            strong_adj[v].add(u)
+
+    # House strong links (standard 2-cell pairs + exact 2-way partitions when allow_groups=True)
+    for _, _, _, u_cells in ALL_UNITS:
+        u_set = frozenset(u_cells)
+        for d in range(1, 10):
+            spots = frozenset((r, c) for r, c in u_cells if board[r][c] == 0 and d in cands[r][c])
+            if len(spots) < 2:
+                continue
+            if len(spots) == 2:
+                c1, c2 = sorted(spots)
+                u_nd: Node = ("cell", (c1,), d)
+                v_nd: Node = ("cell", (c2,), d)
+                strong_adj[u_nd].add(v_nd)
+                strong_adj[v_nd].add(u_nd)
+            elif allow_groups:
+                in_unit = [nd for nd in by_digit[d] if node_cell_sets[nd].issubset(u_set)]
+                for i in range(len(in_unit)):
+                    n1 = in_unit[i]
+                    s1 = node_cell_sets[n1]
+                    for j in range(i + 1, len(in_unit)):
+                        n2 = in_unit[j]
+                        s2 = node_cell_sets[n2]
+                        if s1.isdisjoint(s2) and (s1 | s2) == spots:
+                            strong_adj[n1].add(n2)
+                            strong_adj[n2].add(n1)
+
+    strong_nodes = [nd for nd in all_nodes if strong_adj[nd]]
+    if len(strong_nodes) < 4:
+        return None
+
+    # Weak links
+    weak_adj: Dict[Node, List[Node]] = {nd: [] for nd in all_nodes}
+    for nd in all_nodes:
+        w_list: List[Node] = []
+        if nd[0] == "cell":
+            for other in by_cell[nd[1][0]]:
+                if other != nd:
+                    w_list.append(other)
+        s_nd = node_cell_sets[nd]
+        p_nd = node_peers[nd]
+        for other in by_digit[nd[2]]:
+            if other != nd and s_nd.isdisjoint(node_cell_sets[other]) and node_cell_sets[other].issubset(p_nd):
+                w_list.append(other)
+        weak_adj[nd] = w_list
+
+    strong_sorted: Dict[Node, List[Node]] = {nd: sorted(strong_adj[nd]) for nd in strong_nodes}
+
+    def _overlaps_path(path: Tuple[Node, ...], nxt: Node) -> bool:
+        nxt_d = nxt[2]
+        nxt_s = node_cell_sets[nxt]
+        return any(n[2] == nxt_d and not node_cell_sets[n].isdisjoint(nxt_s) for n in path)
+
+    def _format_node(nd: Node) -> str:
+        if nd[0] == "cell":
+            return f"{cell_name(*nd[1][0])}({nd[2]})"
+        return f"({'/'.join(cell_name(*c) for c in nd[1])})({nd[2]})"
+
+    max_expansions = 20_000
+    expansions = 0
+    frontier: List[Tuple[Tuple[Node, ...], bool]] = [
+        ((u, v), True) for u in strong_nodes for v in strong_sorted[u]
+    ]
+    visit_counts: Dict[Tuple[Node, Node, bool], int] = {}
+
+    for depth in range(2, max_nodes + 1):
+        next_frontier: List[Tuple[Tuple[Node, ...], bool]] = []
+        for path, last_was_strong in frontier:
+            start, last = path[0], path[-1]
+            if last_was_strong:
+                if depth >= 4 and depth % 2 == 0 and (not allow_groups or any(n[0] == "group" for n in path)):
+                    elims: Dict[Cell, Set[int]] = {}
+                    aic_type_label = ""
+                    # Type 1: Same-digit endpoints -> eliminate d from common peers seeing both endpoints
+                    if start[2] == last[2]:
+                        d = start[2]
+                        excl = node_cell_sets[start] | node_cell_sets[last]
+                        for t in sorted((node_peers[start] & node_peers[last]) - excl):
+                            if board[t[0]][t[1]] == 0 and d in cands[t[0]][t[1]]:
+                                elims[t] = {d}
+                        if elims:
+                            aic_type_label = "Type 1"
+                    # Type 2: Different-digit single-cell endpoints seeing each other (or same cell)
+                    elif start[0] == "cell" and last[0] == "cell":
+                        c1, d1 = start[1][0], start[2]
+                        c2, d2 = last[1][0], last[2]
+                        if c1 == c2:
+                            extra = cands[c1[0]][c1[1]] - {d1, d2}
+                            if extra:
+                                elims[c1] = extra
+                                aic_type_label = "Type 2"
+                        elif c2 in PEERS[c1]:
+                            if d2 in cands[c1[0]][c1[1]]:
+                                elims.setdefault(c1, set()).add(d2)
+                            if d1 in cands[c2[0]][c2[1]]:
+                                elims.setdefault(c2, set()).add(d1)
+                            if elims:
+                                aic_type_label = "Type 2"
+
+                    if elims:
+                        strat_id = "grouped_aic" if allow_groups else "aic"
+                        strat_name = "Grouped AIC" if allow_groups else f"Alternating Inference Chain ({aic_type_label})"
+                        end_cells = sorted(node_cell_sets[start] | node_cell_sets[last])
+                        mid_cells = sorted({c for nd in path[1:-1] for c in nd[1]} - set(end_cells))
+                        keep_map: Dict[Cell, Set[int]] = {}
+                        for nd in path:
+                            for cell in nd[1]:
+                                keep_map.setdefault(cell, set()).add(nd[2])
+                        chain_str = " ".join(
+                            (f"{_format_node(path[i])} =" if i % 2 == 0 else f"{_format_node(path[i])} —")
+                            if i < depth - 1 else _format_node(path[i])
+                            for i in range(depth)
+                        )
+                        return _make_result(
+                            move_kind="elimination",
+                            strategy_id=strat_id,
+                            strategy_name=strat_name,
+                            tier="Extreme",
+                            needs_pencil_marks=True,
+                            stages=[
+                                {
+                                    "title": f"Step 1 of 3 · Look for a {strat_name}",
+                                    "text": f"Trace the {depth}-node alternating strong/weak chain linking {_format_node(start)} to {_format_node(last)}.",
+                                    "highlights": _make_highlights(pivot_cells=end_cells, pattern_cells=mid_cells),
+                                },
+                                {
+                                    "title": "Step 2 of 3 · At Least One Chain Endpoint Must Be True",
+                                    "text": f"Following {chain_str}: if {_format_node(start)} is false, alternating strong (=) and weak (—) links force {_format_node(last)} to be true.",
+                                    "highlights": _make_highlights(
+                                        pivot_cells=end_cells,
+                                        pattern_cells=mid_cells,
+                                        keep_candidates={k: sorted(v) for k, v in keep_map.items()},
+                                    ),
+                                },
+                                {
+                                    "title": "Step 3 of 3 · Candidate Elimination",
+                                    "text": f"Any candidate ruled out by both endpoints cannot survive: eliminate {format_elim_summary(elims)}.",
+                                    "highlights": _make_highlights(
+                                        pivot_cells=end_cells,
+                                        pattern_cells=mid_cells,
+                                        target_cells=list(elims.keys()),
+                                        keep_candidates={k: sorted(v) for k, v in keep_map.items()},
+                                        eliminate_candidates=elims,
+                                    ),
+                                },
+                            ],
+                            eliminations=elims,
+                        )
+
+                if depth < max_nodes:
+                    for nxt in weak_adj[last]:
+                        if _overlaps_path(path, nxt):
+                            continue
+                        expansions += 1
+                        if expansions > max_expansions:
+                            break
+                        vkey = (start, nxt, False)
+                        cnt = visit_counts.get(vkey, 0)
+                        if cnt < 2:
+                            visit_counts[vkey] = cnt + 1
+                            next_frontier.append((path + (nxt,), False))
+            else:
+                if depth < max_nodes:
+                    for nxt in strong_sorted.get(last, ()):
+                        if _overlaps_path(path, nxt):
+                            continue
+                        expansions += 1
+                        if expansions > max_expansions:
+                            break
+                        vkey = (start, nxt, True)
+                        cnt = visit_counts.get(vkey, 0)
+                        if cnt < 2:
+                            visit_counts[vkey] = cnt + 1
+                            next_frontier.append((path + (nxt,), True))
+
+            if expansions > max_expansions:
+                break
+        if expansions > max_expansions or not next_frontier:
+            break
+        frontier = next_frontier
+    return None
+
 
 def _find_xy_chain(board: Board, cands: CandsGrid, max_len: int = 8) -> Optional[dict]:
     bivalue = [(r, c) for r in range(GRID_SIZE) for c in range(GRID_SIZE) if board[r][c] == 0 and len(cands[r][c]) == 2]
@@ -2000,9 +4215,17 @@ def _find_xy_chain(board: Board, cands: CandsGrid, max_len: int = 8) -> Optional
     )
 
 
-def _find_logical_step(board: Board, cands: CandsGrid, has_unique_solution: bool) -> Optional[dict]:
-    """Runs the 21 ordered SudokuWiki human strategies and returns the first actionable move."""
-    detectors = (
+def _find_logical_step(
+    board: Board,
+    cands: CandsGrid,
+    has_unique_solution: bool,
+    original_board: Optional[Board] = None,
+    max_tier: str = "Extreme",
+) -> Optional[dict]:
+    """Runs up to 39 ordered SudokuWiki human strategy families and returns the first actionable move."""
+    max_rank = _TIER_ORDER.get(max_tier, 4)
+
+    basic_detectors = (
         lambda: _find_full_house(board, cands),
         lambda: _find_hidden_single(board, cands),
         lambda: _find_naked_single(board, cands),
@@ -2012,11 +4235,25 @@ def _find_logical_step(board: Board, cands: CandsGrid, has_unique_solution: bool
         lambda: _find_hidden_subset(board, cands, 2),
         lambda: _find_naked_subset(board, cands, 3),
         lambda: _find_hidden_subset(board, cands, 3),
+    )
+    for detect in basic_detectors:
+        result = detect()
+        if result is not None:
+            return result
+    if max_rank < 2:
+        return None
+
+    orig = original_board if original_board is not None else board
+    tough_detectors = (
         lambda: _find_bug_plus_one(board, cands, has_unique_solution),
         lambda: _find_fish(board, cands, 2),
         lambda: _find_unique_rectangle(board, cands, has_unique_solution),
+        lambda: _find_avoidable_rectangle(board, orig, cands, has_unique_solution),
         lambda: _find_skyscraper(board, cands),
         lambda: _find_two_string_kite(board, cands),
+        lambda: _find_turbot_fish(board, cands),
+        lambda: _find_chute_remote_pairs(board, cands),
+        lambda: _find_remote_pairs(board, cands),
         lambda: _find_y_wing(board, cands),
         lambda: _find_xyz_wing(board, cands),
         lambda: _find_w_wing(board, cands),
@@ -2025,9 +4262,39 @@ def _find_logical_step(board: Board, cands: CandsGrid, has_unique_solution: bool
         lambda: _find_naked_subset(board, cands, 4),
         lambda: _find_hidden_subset(board, cands, 4),
         lambda: _find_fish(board, cands, 3),
-        lambda: _find_xy_chain(board, cands),
     )
-    for detect in detectors:
+    for detect in tough_detectors:
+        result = detect()
+        if result is not None:
+            return result
+    if max_rank < 3:
+        return None
+
+    diabolical_detectors = (
+        lambda: _find_unique_rectangle_diabolical(board, cands, has_unique_solution),
+        lambda: _find_fish(board, cands, 4),
+        lambda: _find_finned_fish(board, cands, 2),
+        lambda: _find_x_cycle(board, cands),
+        lambda: _find_xy_chain(board, cands),
+        lambda: _find_3d_medusa(board, cands),
+        lambda: _find_wxyz_wing(board, cands),
+    )
+    for detect in diabolical_detectors:
+        result = detect()
+        if result is not None:
+            return result
+    if max_rank < 4:
+        return None
+
+    extreme_detectors = (
+        lambda: _find_finned_fish(board, cands, 3),
+        lambda: _find_sue_de_coq(board, cands),
+        lambda: _find_als_xz(board, cands),
+        lambda: _find_als_xy_wing(board, cands),
+        lambda: _find_aic(board, cands, allow_groups=False),
+        lambda: _find_aic(board, cands, allow_groups=True),
+    )
+    for detect in extreme_detectors:
         result = detect()
         if result is not None:
             return result
@@ -2047,7 +4314,7 @@ def _build_extreme_fallback(board: Board, cands: CandsGrid) -> dict:
     focus_text = (
         f"Tight cell {cell_name(*best_cell)} ({format_digits(cands[best_cell[0]][best_cell[1]])}) is a strong starting point for a forcing chain, or open the board in SudokuWiki."
         if best_cell
-        else "Open the current board in SudokuWiki to explore the next Extreme chain step."
+        else "Open the current board in SudokuWiki to explore the next Forcing Net / Exocet step."
     )
     return _make_result(
         move_kind="extreme_fallback",
@@ -2057,8 +4324,8 @@ def _build_extreme_fallback(board: Board, cands: CandsGrid) -> dict:
         needs_pencil_marks=True,
         stages=[
             {
-                "title": "Step 1 of 3 · Beyond Standard Tough / XY-Chain Moves",
-                "text": "No Basic, Tough, or XY-Chain move is available right now — this position needs an Extreme chain (such as an AIC, ALS, or Finned Fish).",
+                "title": "Step 1 of 3 · Beyond Standard Logical & AIC Moves",
+                "text": "No Basic, Tough, Diabolical, or Extreme (Sue de Coq, ALS, or Grouped AIC) move is available right now — this position requires a multi-branch Forcing Net or Exocet.",
                 "highlights": _make_highlights(),
             },
             {
@@ -2068,7 +4335,7 @@ def _build_extreme_fallback(board: Board, cands: CandsGrid) -> dict:
             },
             {
                 "title": "Step 3 of 3 · Inspect in SudokuWiki Solver",
-                "text": "Use 'Open in SudokuWiki ↗' below to view the full Extreme chain diagram without giving away the rest of the puzzle.",
+                "text": "Use 'Open in SudokuWiki ↗' below to view the full Forcing Net / Extreme diagram without giving away the rest of the puzzle.",
                 "highlights": _make_highlights(pivot_cells=focus),
             },
         ],
@@ -2236,29 +4503,50 @@ def get_next_hint(
                     wiki_url="",
                 )
 
-    # 1..21. Ordered human strategies
-    step = _find_logical_step(board, cands, is_unique)
+    # 1..39. Ordered human strategies (Basic -> Tough -> Diabolical -> Extreme)
+    step = _find_logical_step(
+        board,
+        cands,
+        is_unique,
+        original_board=original_board,
+        max_tier="Extreme",
+    )
     if step is not None:
         return step
 
-    # 22. Extreme fallback bridge
+    # Extreme fallback bridge (Forcing Nets / Exocet / POM)
     return _build_extreme_fallback(board, cands)
 
 
-def is_human_solvable(board: Board, max_steps: int = 250) -> bool:
-    """Returns True if `board` can be fully solved using our Basic + Tough + XY-Chain strategies."""
+def solve_with_max_tier(
+    board: Board,
+    max_tier: str = "Diabolical",
+    max_steps: int = 250,
+) -> Tuple[bool, str]:
+    """Simulates logical solving up to `max_tier` and returns `(is_solved, highest_tier_used)`."""
     work = [row[:] for row in board]
     solutions = _solve_board_cached(work)
     is_unique = len(solutions) == 1
     cands = _build_peer_candidates(work)
+    highest_tier = "Basic"
 
     for _ in range(max_steps):
         if all(val != 0 for row in work for val in row):
-            return _is_board_valid_and_complete(work)
+            return _is_board_valid_and_complete(work), highest_tier
 
-        step = _find_logical_step(work, cands, is_unique)
+        step = _find_logical_step(
+            work,
+            cands,
+            is_unique,
+            original_board=board,
+            max_tier=max_tier,
+        )
         if step is None:
-            return False
+            return False, highest_tier
+
+        step_tier = step.get("tier", "Basic")
+        if _TIER_ORDER.get(step_tier, 0) > _TIER_ORDER.get(highest_tier, 0):
+            highest_tier = step_tier
 
         comp = step["expected_completion"]
         progressed = False
@@ -2280,6 +4568,16 @@ def is_human_solvable(board: Board, max_steps: int = 250) -> bool:
                     progressed = True
 
         if not progressed:
-            return False
+            return False, highest_tier
 
-    return False
+    return False, highest_tier
+
+
+def is_human_solvable(
+    board: Board,
+    max_steps: int = 250,
+    max_tier: str = "Diabolical",
+) -> bool:
+    """Returns True if `board` can be fully solved using logical strategies up to `max_tier`."""
+    solved, _ = solve_with_max_tier(board, max_tier=max_tier, max_steps=max_steps)
+    return solved
